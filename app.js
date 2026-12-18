@@ -442,7 +442,12 @@ async function makeAudioVideo({ image, shape, r, onProgress = () => {} }) {
 }
 
 // Every upload's description: "Subscribe" then the track name.
-const songDescription = (track) => `Subscribe\n${String(track).replace(/[<>]/g, "").trim()}`;
+const songDescription = (track) => `Subscribe\n${cleanNew(String(track)).replace(/[<>]/g, "").trim()}`;
+// New uploads: artist names removed from titles unless switched off in Settings (remembered on this phone).
+const stripOn = () => localStorage.getItem("tp.strip") !== "off";
+const cleanNew = (t) => (stripOn() ? stripArtists(t) : t);
+$("setStrip").checked = stripOn();
+$("setStrip").onchange = () => localStorage.setItem("tp.strip", $("setStrip").checked ? "on" : "off");
 const audioTitle = (f) => f.name.replace(/\.[^.]+$/, "").replace(/_+/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
 
 $("mvGo").onclick = async () => {
@@ -662,7 +667,7 @@ $("thumbText").oninput = () => up.thumbSource && drawThumb(up.thumbSource);
 
 async function doUpload() {
   if (!up.file) return alert("Pick a video first.");
-  let title = $("upTitle").value.trim();
+  let title = cleanNew($("upTitle").value.trim());
   if (!title) return alert("Add a title.");
   const isShort = $("upShort").checked;
   let desc = $("upDesc").value.trim() || songDescription($("upNotes").value.trim().split("\n")[0].slice(0, 100) || title);
@@ -1253,7 +1258,7 @@ $("auGoBtn").onclick = () => {
 };
 
 async function runAutopilot(r) {
-  const title = $("auTitle").value.trim() || "New video";
+  const title = cleanNew($("auTitle").value.trim()) || "New video";
   const btn = $("auGoBtn"), prep = $("auPrepBtn");
   btn.disabled = true; prep.disabled = true;
   autopilotRunning = true; refreshQueueBanner();
@@ -1289,7 +1294,7 @@ async function runAutopilot(r) {
       try {
         const out = await renderClip(c, { r, layout: $("auLayout").value, onProgress: (p) => s.update(`${p}%`) });
         const cleanS = await stripMetadata(new File([out.blob], out.name, { type: out.type }));
-        const shortTitle = (c.title.trim() || `${title.slice(0, 70)} (Part ${i + 1})`).slice(0, 90);
+        const shortTitle = (cleanNew(c.title.trim()) || `${title.slice(0, 70)} (Part ${i + 1})`).slice(0, 90);
         await qPut({
           id: `${runId}-${i}`, runId, fileKey, order: i, blob: cleanS.file, name: out.name, type: out.type,
           title: /#shorts/i.test(shortTitle) ? shortTitle : `${shortTitle} #Shorts`,
@@ -1481,7 +1486,18 @@ const ymd = (d) => d.toISOString().slice(0, 10);
 
 /* ---------------- CLEAN UP TITLES: remove artist names, keep the song name ---------------- */
 const NOT_ARTIST = /^(part|pt\.?|remix|version|live|sped|slowed|instrumental|official|lyrics?|visuali[sz]er|music video|audio|extended|acoustic)\b/i;
+// Splits off a trailing " - Channel Name" / " | Channel Name" so it is never mistaken for "Artist – Song".
+function splitBrand(title) {
+  const brand = channelName();
+  if (!brand) return [String(title), ""];
+  const m = String(title).match(new RegExp(`\\s*[-–—|]\\s*${brand.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`, "i"));
+  return m ? [String(title).slice(0, m.index), ` - ${brand}`] : [String(title), ""];
+}
 function stripArtists(title) {
+  const [core, suffix] = splitBrand(title);
+  return (stripArtistsCore(core) + suffix).slice(0, 100);
+}
+function stripArtistsCore(title) {
   let t = String(title);
   // "Artist – Song" / "Artist x Artist - Song" / "Drake Ft M Huncho - Song": keep the part after the first dash,
   // unless that part is clearly not a song name ("Song - Part 2", "Song - Remix").
@@ -1495,6 +1511,7 @@ function stripArtists(title) {
 
 // Artist names a title credits: the part before "Artist – Song" plus any "ft. X & Y".
 function artistsIn(title) {
+  title = splitBrand(title)[0];
   const names = [];
   const split = (str) => str.split(/\s+(?:x|&|and|ft|feat|featuring|with)\.?\s+|\s*,\s*|\s+&\s+/i);
   const m = String(title).match(/^(.+?)\s+[-–—]\s+(.+)$/);
@@ -1687,7 +1704,7 @@ function drawBrandThumb(canvas, { text, style, accent, img, brand, seed }) {
 }
 
 const th = { rows: [], pics: [] }; // rows: {id, title, text, style, accent, tick, thumbUrl}
-const songName = (title) => stripArtists(title).replace(/\s*[|]\s*[^|]*$/, "").replace(/#\w+/g, "").replace(/\s*[(\[](?:official\s+)?(?:music video|audio|lyrics?|visuali[sz]er)[)\]]/gi, "").replace(/\s{2,}/g, " ").trim();
+const songName = (title) => stripArtistsCore(splitBrand(title)[0]).replace(/\s*[|]\s*[^|]*$/, "").replace(/#\w+/g, "").replace(/\s*[(\[](?:official\s+)?(?:music video|audio|lyrics?|visuali[sz]er)[)\]]/gi, "").replace(/\s{2,}/g, " ").trim();
 $("thStyle").onchange = () => { $("thPicBtn").hidden = $("thStyle").value !== "pic"; if (th.rows.length) thRestyle(); };
 $("thBrand").onchange = () => th.rows.length && thRender();
 $("thPic").onchange = async (e) => {
@@ -1843,7 +1860,7 @@ $("rnGoBtn").onclick = async () => {
   try {
     for (const [i, r] of todo.entries()) {
       let title = r.title.replace(/[<>]/g, "").trim();
-      if (brand && title !== r.old && !title.includes(brand)) title = `${title.slice(0, 97 - brand.length)} | ${brand}`;
+      if (brand && title !== r.old && !splitBrand(title)[1]) title = `${title.slice(0, 97 - brand.length)} - ${brand}`;
       title = title.slice(0, 100);
       status("rnStatus", `Renaming ${i + 1} of ${todo.length}: ${title}`);
       try {

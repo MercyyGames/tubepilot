@@ -256,7 +256,7 @@
       <button id="rnLoadBtn" class="primary">Find titles to clean</button>
       <div id="rnTools" hidden>
         <button id="rnAIBtn">✨ Let AI clean them instead</button>
-        <label class="check"><input type="checkbox" id="rnBrand" checked> Add “ | your channel name” to the end of each title</label>
+        <label class="check"><input type="checkbox" id="rnBrand" checked> Add “ - your channel name” to the end of each title</label>
         <div class="row"><button id="rnAllBtn">Tick all</button><button id="rnNoneBtn">Untick all</button></div>
       </div>
       <div id="rnList"></div>
@@ -339,6 +339,7 @@
       <label>Your goal <input id="setGoal" placeholder="e.g. 1,000 subs and 4,000 watch hours"></label>
       <label>Default description footer
         <textarea id="setFooter" rows="3" placeholder="Links, socials, 'subscribe for more'…"></textarea></label>
+      <label class="check"><input type="checkbox" id="setStrip" checked> Remove artist names from new uploads (“M Huncho – Song ft. X” → “Song”), in titles and descriptions</label>
     </div>
     <button id="saveSettings" class="primary big">Save</button>
     <p id="setStatus" class="status"></p>
