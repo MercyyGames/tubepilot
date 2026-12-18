@@ -345,6 +345,146 @@ function setUploadFile(file) {
 }
 $("upFile").onchange = (e) => e.target.files[0] && setUploadFile(e.target.files[0]);
 
+/* ---------- MP3 + picture -> video (sound and pixels only: no tags, EXIF, GPS or dates carried over) ---------- */
+const mv = { audio: null, image: null, busy: false };
+function mvShowInfo() {
+  const a = mv.audio ? `🎵 ${esc(mv.audio.name)}` : "🎵 no audio yet";
+  const i = mv.image ? `🖼 ${esc(mv.image.name)}` : "🖼 no picture yet";
+  $("mvInfo").innerHTML = `${a}<br>${i}`;
+}
+$("mvAudio").onchange = (e) => { if (e.target.files[0]) mv.audio = e.target.files[0]; e.target.value = ""; mvShowInfo(); };
+$("mvImage").onchange = (e) => { if (e.target.files[0]) mv.image = e.target.files[0]; e.target.value = ""; mvShowInfo(); };
+
+async function loadPicture(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    return img;
+  } catch {
+    throw new Error("That picture can't be opened here. Use a JPG or PNG (for HEIC, screenshot the photo and use the screenshot).");
+  } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+}
+
+// Picture fitted inside the frame, with a blurred copy filling the empty space.
+function composePicture(img, W, H) {
+  const c = document.createElement("canvas");
+  c.width = W; c.height = H;
+  const ctx = c.getContext("2d");
+  const iw = img.naturalWidth || 1, ih = img.naturalHeight || 1;
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+  const bs = Math.max(W / iw, H / ih);
+  if (HAS_FILTER) ctx.filter = "blur(30px) brightness(0.5)";
+  ctx.drawImage(img, (W - iw * bs) / 2, (H - ih * bs) / 2, iw * bs, ih * bs);
+  if (HAS_FILTER) ctx.filter = "none";
+  else { ctx.fillStyle = "rgba(0,0,0,.6)"; ctx.fillRect(0, 0, W, H); }
+  const s = Math.min(W / iw, H / ih);
+  ctx.drawImage(img, (W - iw * s) / 2, (H - ih * s) / 2, iw * s, ih * s);
+  return c;
+}
+
+$("mvGo").onclick = async () => {
+  if (mv.busy) return;
+  if (!mv.audio || !mv.image) return alert("Choose an audio file (MP3) and a picture first.");
+  if (!window.MediaRecorder) return alert("This browser can't record video. Update iOS to 15 or newer.");
+  const autoUp = $("mvAuto").checked;
+  if (autoUp) {
+    const prob = signInProblem();
+    if (prob) return alert(prob.replace("pick the video", "tap Make video"));
+    if ($("upPrivacy").value === "schedule" && !$("upSchedule").value) return alert("Visibility is set to Schedule: pick the publish time in step 3 first.");
+  }
+  mv.busy = true;
+  const btn = $("mvGo"), bar = $("mvProgress");
+  btn.disabled = true; bar.hidden = false; bar.firstElementChild.style.width = "0";
+  $("mvStatus").scrollIntoView({ behavior: "smooth", block: "center" });
+  const aurl = URL.createObjectURL(mv.audio);
+  const r = makeRenderer(aurl); // inside the tap, so iPhone lets the sound play into the recording
+  const wake = await keepAwake();
+  let canvas = null, stream = null, rec = null;
+  try {
+    status("mvStatus", "Loading audio and picture…");
+    const [W, H] = { wide: [1280, 720], tall: [720, 1280], square: [1080, 1080] }[$("mvShape").value];
+    const pic = composePicture(await loadPicture(mv.image), W, H);
+    const v = r.v;
+    await loaded(v, 1);
+    const dur = v.duration;
+    if (!isFinite(dur) || dur <= 0) throw new Error("That audio file can't be read here. Try an MP3 or M4A.");
+    if ($("mvShape").value === "tall" && dur > 180) status("mvStatus", "Note: over 3 minutes, so YouTube will treat it as a normal video, not a Short.");
+    await seekTo(v, 0);
+
+    canvas = document.createElement("canvas");
+    canvas.width = W; canvas.height = H;
+    $("stage").appendChild(canvas);
+    const ctx = canvas.getContext("2d");
+    stream = canvas.captureStream(30);
+    r.dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
+    const mime = pickMime();
+    rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 2e6, audioBitsPerSecond: 192000 } : undefined);
+    const chunks = [];
+    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    const stopped = new Promise((res) => (rec.onstop = res));
+
+    await r.actx.resume?.();
+    ctx.drawImage(pic, 0, 0);
+    rec.start(1000);
+    await v.play();
+    await new Promise((resolve, reject) => {
+      let lastT = v.currentTime, lastMove = performance.now(), retries = 0;
+      const tick = () => {
+        ctx.drawImage(pic, 0, 0);
+        const pct = Math.min(100, (v.currentTime / dur) * 100);
+        bar.firstElementChild.style.width = `${pct.toFixed(0)}%`;
+        status("mvStatus", `Making video… ${fmtTime(v.currentTime)} / ${fmtTime(dur)}. It takes as long as the audio, so keep the app open and the screen on.`);
+        if (v.ended || v.currentTime >= dur - 0.05) return resolve();
+        const now = performance.now();
+        if (v.currentTime !== lastT) { lastT = v.currentTime; lastMove = now; retries = 0; }
+        else if (now - lastMove > 2500) {
+          if (++retries > 4) return reject(new Error("Making the video got stuck (a call, or the app left the screen?). Keep the app open and try again."));
+          r.actx.resume?.(); v.play().catch(() => {}); lastMove = now;
+        }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    ctx.drawImage(pic, 0, 0);
+    await new Promise((res) => setTimeout(res, 300)); // let the last bit of sound reach the recorder
+    rec.stop();
+    await stopped;
+
+    const type = (mime || "video/mp4").split(";")[0];
+    const made = new File(chunks, `video.${type.includes("webm") ? "webm" : "mp4"}`, { type });
+    status("mvStatus", "Removing metadata…");
+    const clean = await stripMetadata(made);
+    const title = $("mvTitle").value.trim().slice(0, 100) || mv.audio.name.replace(/\.[^.]+$/, "").replace(/[_]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
+    setUploadFile(clean.file);
+    $("upTitle").value = title; renderTitleScore();
+    $("upCategory").value = "10";
+    if ($("mvShape").value === "tall" && dur <= 180) $("upShort").checked = true;
+    bar.firstElementChild.style.width = "100%";
+    if (autoUp) {
+      status("mvStatus", `Video ready ✓ ${fmtTime(dur)}. MP3 tags, photo EXIF, location and dates were not copied.\nUploading to ${channelName() || "your channel"}… keep the app open.`, "ok");
+      $("upStatus").scrollIntoView({ behavior: "smooth", block: "center" });
+      await doUpload();
+      const res = $("upStatus").textContent;
+      status("mvStatus", /Uploaded ✓/.test(res) ? `Done ✓ Made and uploaded.\n${res}` : `Video made, but the upload didn't finish:\n${res}\nTap ⬆️ Upload to YouTube below to try again.`, /Uploaded ✓/.test(res) ? "ok" : "err");
+      return;
+    }
+    status("mvStatus", `Video ready ✓ ${fmtTime(dur)}, ${(clean.file.size / 1048576).toFixed(1)} MB.\nOnly the sound and picture were used: MP3 tags, photo EXIF, location and dates were not copied.\nIt's now loaded at the top of this page. Check the title below, then tap ⬆️ Upload to YouTube.`, "ok");
+    $("upNotes").scrollIntoView({ behavior: "smooth", block: "center" });
+  } catch (e) {
+    status("mvStatus", e.message, "err");
+  } finally {
+    if (rec && rec.state !== "inactive") rec.stop();
+    stream?.getVideoTracks().forEach((t) => t.stop());
+    canvas?.remove();
+    r.close();
+    URL.revokeObjectURL(aurl);
+    wake?.release?.().catch?.(() => {});
+    mv.busy = false; btn.disabled = false;
+  }
+};
+
 $("upPrivacy").onchange = () => { $("schedWrap").hidden = $("upPrivacy").value !== "schedule"; };
 
 function scoreTitle(t) {
@@ -504,7 +644,7 @@ $("thumbFile").onchange = (e) => {
 };
 $("thumbText").oninput = () => up.thumbSource && drawThumb(up.thumbSource);
 
-$("uploadBtn").onclick = async () => {
+async function doUpload() {
   if (!up.file) return alert("Pick a video first.");
   let title = $("upTitle").value.trim();
   if (!title) return alert("Add a title.");
@@ -546,7 +686,8 @@ $("uploadBtn").onclick = async () => {
   } catch (e) {
     status("upStatus", e.message, "err");
   } finally { btn.disabled = false; }
-};
+}
+$("uploadBtn").onclick = doUpload;
 
 /* ---------------- SHORTS TAB ---------------- */
 const sh = { file: null, url: null, duration: 0, clips: [] };

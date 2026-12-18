@@ -82,6 +82,27 @@
     </div>
 
     <div class="card">
+      <h2>🎵 Or make a video from an MP3 + picture</h2>
+      <p class="hint">Your song or audio plays over your picture. Only the sound and the picture's pixels are used, so tags, EXIF, location and dates from both files are left behind.</p>
+      <div class="row">
+        <label class="filebtn">🎵 Choose audio<input type="file" id="mvAudio" accept="audio/*,.mp3,.m4a,.wav,.aac" hidden></label>
+        <label class="filebtn">🖼 Choose picture<input type="file" id="mvImage" accept="image/*" hidden></label>
+      </div>
+      <p class="hint" id="mvInfo">No audio or picture chosen yet.</p>
+      <label>Video shape
+        <select id="mvShape">
+          <option value="wide">Wide 16:9 (normal video)</option>
+          <option value="tall">Tall 9:16 (Short, under 3 min)</option>
+          <option value="square">Square 1:1</option>
+        </select></label>
+      <label>Video title <input id="mvTitle" maxlength="100" placeholder="Blank = the audio file's name"></label>
+      <label class="check auto"><input type="checkbox" id="mvAuto" checked> ⬆️ Upload straight to YouTube when it's made (uses the Visibility in step 3, Public by default)</label>
+      <button id="mvGo" class="primary">🎬 Make video</button>
+      <div id="mvProgress" class="progress" hidden><div></div></div>
+      <p id="mvStatus" class="status"></p>
+    </div>
+
+    <div class="card">
       <h2>2. What's it about?</h2>
       <textarea id="upNotes" rows="3" placeholder="e.g. I tried 5 budget mics under $50 for gaming streams. The $19 one surprisingly won."></textarea>
       <div class="row">
