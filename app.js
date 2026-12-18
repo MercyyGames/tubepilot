@@ -1,4 +1,5 @@
 import Anthropic from "./vendor/anthropic.js";
+import { stripMetadata } from "./strip.js";
 
 /* ---------------- basics ---------------- */
 const $ = (id) => document.getElementById(id);
@@ -23,7 +24,6 @@ function loadSettingsForm() {
   $("saveSettings").onclick = () => {
     for (const k of SETTINGS_KEYS) settings[k] = $(map[k]).value.trim();
     localStorage.setItem("tp.settings", JSON.stringify(settings));
-    tokenClient = null; accessToken = null;
     status("setStatus", "Saved ✓", "ok");
   };
 }
@@ -110,43 +110,53 @@ const str = { type: "string" };
 const int = { type: "integer" };
 
 /* ---------------- Google / YouTube ---------------- */
+// Redirect sign-in (no popup), so it also works when the app runs from the iPhone Home Screen.
 const SCOPES = [
   "https://www.googleapis.com/auth/youtube.upload",
   "https://www.googleapis.com/auth/youtube.readonly",
   "https://www.googleapis.com/auth/yt-analytics.readonly",
 ].join(" ");
-let tokenClient = null, accessToken = null, tokenExpiry = 0;
+let auth = JSON.parse(localStorage.getItem("tp.auth") || "null");
+const redirectUri = () => location.origin + location.pathname;
 
-async function waitForGsi() {
-  for (let i = 0; i < 50 && !window.google?.accounts?.oauth2; i++) await sleep(100);
-  if (!window.google?.accounts?.oauth2) throw new Error("Google sign-in didn't load. Check your connection.");
+function signIn(switchAccount = false) {
+  if (!settings.clientId) { showTab("settings"); return alert("Add your Google OAuth Client ID in Settings first (see README)."); }
+  const state = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+  localStorage.setItem("tp.oauthState", state);
+  localStorage.setItem("tp.returnTab", document.querySelector(".tab.active")?.id.replace("tab-", "") || "auto");
+  const q = new URLSearchParams({
+    client_id: settings.clientId, redirect_uri: redirectUri(), response_type: "token",
+    scope: SCOPES, include_granted_scopes: "true", state,
+    prompt: switchAccount ? "select_account consent" : "select_account",
+  });
+  location.href = "https://accounts.google.com/o/oauth2/v2/auth?" + q;
 }
 
-async function getToken(interactive = true) {
-  if (accessToken && Date.now() < tokenExpiry - 60000) return accessToken;
-  if (!settings.clientId) { showTab("settings"); throw new Error("Add your Google OAuth Client ID in Settings first (see README)."); }
-  if (!interactive) throw new Error("Not signed in.");
-  await waitForGsi();
-  return new Promise((resolve, reject) => {
-    tokenClient = google.accounts.oauth2.initTokenClient({
-      client_id: settings.clientId,
-      scope: SCOPES,
-      callback: (r) => {
-        if (r.error) return reject(new Error("Google sign-in failed: " + r.error));
-        accessToken = r.access_token;
-        tokenExpiry = Date.now() + r.expires_in * 1000;
-        $("authBtn").textContent = "Signed in ✓";
-        resolve(accessToken);
-      },
-      error_callback: (e) => reject(new Error("Google sign-in closed: " + (e?.type || "unknown"))),
-    });
-    tokenClient.requestAccessToken();
-  });
+function handleOAuthRedirect() {
+  if (!/[#&](access_token|error)=/.test(location.hash)) return false;
+  const h = new URLSearchParams(location.hash.slice(1));
+  history.replaceState(null, "", location.pathname + location.search);
+  if (h.get("error")) { alert("Google sign-in failed: " + h.get("error")); return false; }
+  if (h.get("state") !== localStorage.getItem("tp.oauthState")) { alert("Sign-in check failed. Please sign in again."); return false; }
+  localStorage.removeItem("tp.oauthState");
+  if (!(h.get("scope") || "").includes("youtube.upload")) alert("You didn't allow uploading. Sign in again and tick every box Google shows.");
+  auth = { token: h.get("access_token"), expiry: Date.now() + (+h.get("expires_in") || 3600) * 1000 };
+  localStorage.setItem("tp.auth", JSON.stringify(auth));
+  return true;
+}
+
+const minutesLeft = () => (auth ? Math.floor((auth.expiry - Date.now()) / 60000) : 0);
+function signOut() { auth = null; localStorage.removeItem("tp.auth"); renderAuth(); }
+
+async function getToken(minMinutes = 1) {
+  if (auth && minutesLeft() >= minMinutes) return auth.token;
+  throw new Error("Please sign in with Google (top right). Sign-ins last 1 hour.");
 }
 
 async function gapi(url, opts = {}) {
   const token = await getToken();
   const res = await fetch(url, { ...opts, headers: { Authorization: `Bearer ${token}`, ...(opts.headers || {}) } });
+  if (res.status === 401) { signOut(); throw new Error("Your Google sign-in expired. Sign in again (top right)."); }
   if (!res.ok) {
     let msg = res.statusText;
     try { msg = (await res.json()).error?.message || msg; } catch {}
@@ -155,8 +165,33 @@ async function gapi(url, opts = {}) {
   return res.status === 204 ? null : res.json();
 }
 
-$("authBtn").onclick = async () => {
-  try { await getToken(); } catch (e) { alert(e.message); }
+function channelName() { return JSON.parse(localStorage.getItem("tp.channel") || "null")?.title; }
+
+async function loadMyChannel() {
+  if (!auth || minutesLeft() < 1) return renderAuth();
+  try {
+    const c = (await gapi("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true")).items?.[0];
+    if (!c) { alert("This Google account has no YouTube channel yet. Create one in the YouTube app, or switch account."); localStorage.removeItem("tp.channel"); }
+    else localStorage.setItem("tp.channel", JSON.stringify({ id: c.id, title: c.snippet.title }));
+  } catch (e) { console.warn(e); }
+  renderAuth();
+}
+
+function renderAuth() {
+  const name = auth && minutesLeft() >= 1 ? channelName() : null;
+  $("authBtn").textContent = name ? `📺 ${name}` : "Sign in with Google";
+  const box = $("auChannel");
+  box.innerHTML = name
+    ? `Uploading to: <b>${esc(name)}</b> <span class="hint">(${minutesLeft()} min left on sign-in)</span><br><button class="small" id="auSwitch">Switch account / channel</button>`
+    : `<b>Not signed in.</b> Sign in <u>before</u> picking your video (the app reloads during sign-in).<br><button class="small primary" id="auSignIn">Sign in with Google</button>`;
+  if ($("auSwitch")) $("auSwitch").onclick = () => signIn(true);
+  if ($("auSignIn")) $("auSignIn").onclick = () => signIn();
+}
+
+$("authBtn").onclick = () => {
+  if (auth && minutesLeft() >= 1 && channelName()) {
+    if (confirm(`Signed in as “${channelName()}”.\n\nSwitch to a different Google account or channel?`)) signIn(true);
+  } else signIn();
 };
 
 async function uploadVideo(file, meta, onProgress) {
@@ -271,6 +306,8 @@ function freeOptimize(notes) {
     .replace(/^./, (c) => c.toUpperCase());
   return {
     titles: [
+      ...(notes.split(/[.!?\n]/)[0].trim().length >= 15 && notes.split(/[.!?\n]/)[0].trim().length <= 65
+        ? [{ title: notes.split(/[.!?\n]/)[0].trim().replace(/^./, (c) => c.toUpperCase()), why: "Your own words" }] : []),
       { title: `I Tried ${topic} — Here's What Happened`, why: "Personal + curiosity" },
       { title: `${topic}: The Truth Nobody Tells You`, why: "Stakes + curiosity" },
       { title: `Stop Doing This Before You Try ${topic}`, why: "Warning hook" },
@@ -297,6 +334,25 @@ function renderOptimizer(r) {
   if (r.thumbnailText?.[0] && !$("thumbText").value) $("thumbText").value = r.thumbnailText[0];
 }
 
+async function aiOptimize({ notes, url, duration, isShort }) {
+  const content = [];
+  if (url && duration) (await grabFrames(url, [duration * 0.1, duration * 0.4, duration * 0.75])).forEach((f) => content.push(imgBlock(f)));
+  content.push({ type: "text", text:
+    `Video notes from the creator:\n${notes}\n\nChannel:\n${channelContext() || "(not given)"}\n` +
+    `Format: ${isShort ? "YouTube Short (vertical, under 3 min)" : "long-form video"}\n` +
+    (content.length ? "Frames from the video are attached.\n" : "") +
+    `Description footer to end the description with:\n${settings.footer || "(none)"}` });
+  return ai({
+    system: "You are a YouTube growth strategist. Write packaging that earns clicks honestly (no misleading clickbait) and keeps viewers watching. Titles must stay under 70 characters. Tags: 8-15 relevant search phrases. The description's first two lines must hook and contain the main search keyword; include a chapters stub when long-form.",
+    content,
+    schema: obj({
+      titles: arr(obj({ title: str, why: str })),
+      description: str, tags: arr(str), thumbnailText: arr(str),
+      hook: str, bestTime: str, pinnedComment: str, tips: arr(str),
+    }),
+  });
+}
+
 $("optimizeBtn").onclick = async () => {
   const notes = $("upNotes").value.trim();
   if (!notes) return alert("Tell me what the video is about first (step 2).");
@@ -304,26 +360,7 @@ $("optimizeBtn").onclick = async () => {
   if (!aiReady()) { renderOptimizer(freeOptimize(notes)); return; }
   btn.disabled = true; btn.textContent = "Thinking…";
   try {
-    const content = [];
-    if (up.url) {
-      const d = $("upPreview").duration || 0;
-      if (d) (await grabFrames(up.url, [d * 0.1, d * 0.4, d * 0.75])).forEach((f) => content.push(imgBlock(f)));
-    }
-    content.push({ type: "text", text:
-      `Video notes from the creator:\n${notes}\n\nChannel:\n${channelContext() || "(not given)"}\n` +
-      `Format: ${$("upShort").checked ? "YouTube Short (vertical, under 3 min)" : "long-form video"}\n` +
-      (content.length ? "Frames from the video are attached.\n" : "") +
-      `Description footer to end the description with:\n${settings.footer || "(none)"}` });
-    const r = await ai({
-      system: "You are a YouTube growth strategist. Write packaging that earns clicks honestly (no misleading clickbait) and keeps viewers watching. Titles must stay under 70 characters. Tags: 8-15 relevant search phrases. The description's first two lines must hook and contain the main search keyword; include a chapters stub when long-form.",
-      content,
-      schema: obj({
-        titles: arr(obj({ title: str, why: str })),
-        description: str, tags: arr(str), thumbnailText: arr(str),
-        hook: str, bestTime: str, pinnedComment: str, tips: arr(str),
-      }),
-    });
-    renderOptimizer(r);
+    renderOptimizer(await aiOptimize({ notes, url: up.url, duration: $("upPreview").duration || 0, isShort: $("upShort").checked }));
   } catch (e) { alert(e.message); }
   finally { btn.disabled = false; btn.textContent = "✨ Optimize with AI"; }
 };
@@ -410,11 +447,13 @@ $("uploadBtn").onclick = async () => {
   btn.disabled = true; bar.hidden = false; bar.firstElementChild.style.width = "0";
   status("upStatus", "Uploading… keep the app open.");
   try {
-    const video = await uploadVideo(up.file, meta, (p) => {
+    status("upStatus", "Removing metadata (location, device, dates)…");
+    const clean = await stripMetadata(up.file);
+    const video = await uploadVideo(clean.file, meta, (p) => {
       bar.firstElementChild.style.width = `${(p * 100).toFixed(0)}%`;
       status("upStatus", `Uploading… ${(p * 100).toFixed(0)}% (keep the app open)`);
     });
-    let msg = `Uploaded ✓  https://youtu.be/${video.id}`;
+    let msg = `Uploaded ✓ to ${channelName() || "your channel"}  https://youtu.be/${video.id}${clean.stripped ? "\nMetadata removed ✓" : "\n(Not MP4/MOV, so metadata was left as is)"}`;
     if (up.thumbBlob) {
       try { await setThumbnail(video.id, up.thumbBlob); msg += "\nThumbnail set ✓"; }
       catch (e) { msg += `\nThumbnail not set: ${e.message}`; }
@@ -458,7 +497,7 @@ async function loudnessCurve(file, step = 0.5) {
   } catch { return null; }
 }
 
-function pickMoments(curve, duration, len, count, step = 0.5) {
+function pickMoments(curve, duration, len, count, minGap = len, step = 0.5) {
   const n = Math.floor(len / step);
   const cands = [];
   if (curve && curve.length > n) {
@@ -476,87 +515,107 @@ function pickMoments(curve, duration, len, count, step = 0.5) {
     for (let t = 0; t + len <= duration; t += len / 2) cands.push({ start: t, score: 1 - Math.abs(t / duration - 0.35) });
   }
   cands.sort((a, b) => b.score - a.score);
+  // Every clip comes from a different part of the video: starts are at least minGap apart
+  // (never overlapping). If the video is too short for that spacing, relax to "no overlap".
   const chosen = [];
-  for (const c of cands) {
-    if (chosen.every((x) => Math.abs(x.start - c.start) >= len)) chosen.push(c);
-    if (chosen.length >= count) break;
+  for (const gap of [minGap, len]) {
+    for (const c of cands) {
+      if (chosen.length >= count) break;
+      if (chosen.every((x) => Math.abs(x.start - c.start) >= gap)) chosen.push(c);
+    }
   }
   return chosen.map((c) => ({ start: c.start, end: Math.min(duration, c.start + len), score: c.score, hook: "", title: "", why: "" }));
+}
+
+async function findMoments({ file, url, duration, len, count, notes, minGap = len, onStatus }) {
+  onStatus("Listening for the best moments…");
+  const curve = await loudnessCurve(file);
+  if (!curve) onStatus("Video too big to analyse audio on this phone; spreading clips evenly instead.");
+  const pool = pickMoments(curve, duration, len, aiReady() ? Math.min(count * 2, 12) : count, minGap);
+  onStatus("Grabbing frames…");
+  for (const c of pool) c.frames = await grabFrames(url, [c.start + len * 0.1, c.start + len * 0.5, c.start + len * 0.9], 320);
+  let clips = pool.slice(0, count);
+  if (aiReady()) {
+    onStatus("AI is watching the moments and writing hooks…");
+    try {
+      const content = [];
+      pool.forEach((c, i) => {
+        content.push({ type: "text", text: `Moment ${i}: ${fmtTime(c.start)}–${fmtTime(c.end)} (audio energy rank ${i + 1})` });
+        c.frames.forEach((f) => content.push(imgBlock(f)));
+      });
+      content.push({ type: "text", text: `Video context: ${notes || "(none)"}\nChannel:\n${channelContext() || "(none)"}\nPick the best ${count} moments to become YouTube Shorts. Each pick must be a different moment number.` });
+      const r = await ai({
+        system: "You are a short-form video editor. You see 3 frames (start, middle, end) from each candidate moment of a long video. Choose the moments most likely to stop the scroll and be watched to the end. For each, write an on-screen hook (max 8 words, no emojis) and a Shorts title (max 60 chars). Return picks best-first.",
+        content,
+        schema: obj({ picks: arr(obj({ moment: int, hook: str, title: str, why: str })) }),
+        effort: "low",
+      });
+      const picked = [];
+      for (const p of r.picks) {
+        const c = pool[p.moment];
+        if (c && picked.length < count && !picked.some((x) => x.start === c.start)) picked.push({ ...c, hook: p.hook, title: p.title, why: p.why });
+      }
+      for (const c of pool) if (picked.length < count && !picked.some((x) => x.start === c.start)) picked.push(c);
+      clips = picked;
+    } catch (e) { onStatus(`AI step skipped: ${e.message}`, "err"); await sleep(1500); }
+  }
+  return clips;
+}
+
+function probeDuration(url) {
+  return new Promise((resolve, reject) => {
+    const v = document.createElement("video");
+    v.preload = "metadata"; v.muted = true; v.src = url;
+    v.onloadedmetadata = () => resolve(v.duration);
+    v.onerror = () => reject(new Error("Can't read this video. Try exporting it as MP4/MOV."));
+  });
 }
 
 $("shFindBtn").onclick = async () => {
   if (!sh.file) return alert("Pick a long video first.");
   const btn = $("shFindBtn"); btn.disabled = true;
   try {
-    const v = $("shSource");
-    if (!v.duration) await onceEvent(v, "loadedmetadata");
-    sh.duration = v.duration;
+    sh.duration = await probeDuration(sh.url);
     const len = Math.min(+$("shLen").value, sh.duration), count = +$("shCount").value;
-    status("shStatus", "Listening for the best moments…");
-    const curve = await loudnessCurve(sh.file);
-    if (!curve) status("shStatus", "Video too big to analyse audio on this phone; spreading clips evenly instead.");
-    const pool = pickMoments(curve, sh.duration, len, aiReady() ? Math.min(count * 2, 12) : count);
-    status("shStatus", "Grabbing frames…");
-    for (const c of pool) c.frames = await grabFrames(sh.url, [c.start + len * 0.1, c.start + len * 0.5, c.start + len * 0.9], 320);
-    let clips = pool.slice(0, count);
-    if (aiReady()) {
-      status("shStatus", "AI is watching the moments and writing hooks…");
-      try {
-        const content = [];
-        pool.forEach((c, i) => {
-          content.push({ type: "text", text: `Moment ${i}: ${fmtTime(c.start)}–${fmtTime(c.end)} (audio energy rank ${i + 1})` });
-          c.frames.forEach((f) => content.push(imgBlock(f)));
-        });
-        content.push({ type: "text", text: `Video context: ${$("shNotes").value.trim() || "(none)"}\nChannel:\n${channelContext() || "(none)"}\nPick the best ${count} moments to become YouTube Shorts.` });
-        const r = await ai({
-          system: "You are a short-form video editor. You see 3 frames (start, middle, end) from each candidate moment of a long video. Choose the moments most likely to stop the scroll and be watched to the end. For each, write an on-screen hook (max 8 words, no emojis) and a Shorts title (max 60 chars). Return picks best-first.",
-          content,
-          schema: obj({ picks: arr(obj({ moment: int, hook: str, title: str, why: str })) }),
-          effort: "low",
-        });
-        const picked = r.picks.filter((p) => pool[p.moment]).slice(0, count).map((p) => ({ ...pool[p.moment], hook: p.hook, title: p.title, why: p.why }));
-        for (const c of pool) if (picked.length < count && !picked.some((x) => x.start === c.start)) picked.push(c);
-        clips = picked;
-      } catch (e) { status("shStatus", `AI step skipped: ${e.message}`, "err"); await sleep(1500); }
-    }
-    sh.clips = clips;
-    renderClips();
-    status("shStatus", `Found ${clips.length} moments. Edit the hook text, then render.`, "ok");
+    sh.clips = await findMoments({ file: sh.file, url: sh.url, duration: sh.duration, len, count, notes: $("shNotes").value.trim(), onStatus: (m, k) => status("shStatus", m, k) });
+    renderClipCards($("shClips"), sh.clips, { url: sh.url, renderable: true });
+    status("shStatus", `Found ${sh.clips.length} moments. Edit the hook text, then render.`, "ok");
   } catch (e) { status("shStatus", e.message, "err"); }
   finally { btn.disabled = false; }
 };
 
-function renderClips() {
-  const box = $("shClips");
+function renderClipCards(box, clips, { url, renderable }) {
   box.innerHTML = "";
-  sh.clips.forEach((c, i) => {
+  const pv = document.createElement("video");
+  pv.playsInline = true; pv.controls = true; pv.hidden = true; pv.src = url;
+  box.appendChild(pv);
+  clips.forEach((c, i) => {
     const d = document.createElement("div");
     d.className = "clip";
     d.innerHTML = `
       <b>Short ${i + 1}</b> <span class="meta">${fmtTime(c.start)}–${fmtTime(c.end)}${c.why ? " · " + esc(c.why) : ""}</span><br>
       ${(c.frames || []).map((f) => `<img src="${f}" alt="">`).join("")}
       <input class="hook" placeholder="On-screen hook text" value="${esc(c.hook)}">
-      <input class="title" placeholder="Short title" value="${esc(c.title)}">
+      <input class="title" placeholder="Short title" value="${esc(c.title)}" maxlength="95">
       <div class="row">
         <button class="small prev">▶ Preview</button>
-        <button class="small primary render">🎬 Render Short</button>
+        ${renderable ? `<button class="small primary render">🎬 Render Short</button>` : ""}
       </div>
       <div class="result"></div>`;
     d.querySelector(".hook").oninput = (e) => (c.hook = e.target.value);
     d.querySelector(".title").oninput = (e) => (c.title = e.target.value);
-    d.querySelector(".prev").onclick = () => previewClip(c);
-    d.querySelector(".render").onclick = (e) => renderShort(c, d.querySelector(".result"), e.target);
+    d.querySelector(".prev").onclick = () => previewClip(c, pv);
+    if (renderable) d.querySelector(".render").onclick = (e) => renderShort(c, d.querySelector(".result"), e.target);
     box.appendChild(d);
   });
 }
 
-function previewClip(c) {
-  const v = $("shSource");
-  v.hidden = false; v.controls = true;
+function previewClip(c, v) {
+  v.hidden = false;
   v.currentTime = c.start; v.play();
   const stop = () => { if (v.currentTime >= c.end) { v.pause(); v.removeEventListener("timeupdate", stop); } };
   v.addEventListener("timeupdate", stop);
-  v.scrollIntoView({ behavior: "smooth" });
+  v.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
 const HAS_FILTER = "filter" in CanvasRenderingContext2D.prototype;
@@ -566,91 +625,94 @@ function pickMime() {
   return opts.find((m) => window.MediaRecorder?.isTypeSupported?.(m)) || "";
 }
 
+// Must be called inside a tap: starts and immediately pauses the element so iOS lets it play with sound later.
+function makeRenderer(url) {
+  const v = document.createElement("video");
+  v.playsInline = true; v.preload = "auto"; v.src = url;
+  v.play().then(() => v.pause()).catch(() => {});
+  return v;
+}
+
+async function renderClip(c, { el: v, actx, layout, onProgress = () => {} }) {
+  if (v.readyState < 1) await onceEvent(v, "loadedmetadata");
+  v.pause();
+  const W = 720, H = 1280;
+  const canvas = document.createElement("canvas");
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  const src = actx.createMediaElementSource(v);
+  const dest = actx.createMediaStreamDestination();
+  src.connect(dest);
+  const stream = canvas.captureStream(30);
+  dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
+  const mime = pickMime();
+  const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 6e6 } : undefined);
+  const chunks = [];
+  rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  const done = new Promise((r) => (rec.onstop = r));
+
+  v.currentTime = c.start;
+  await onceEvent(v, "seeked");
+  const total = c.end - c.start;
+  const draw = () => {
+    const vw = v.videoWidth, vh = v.videoHeight;
+    ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+    if (layout === "crop") {
+      const s = Math.max(W / vw, H / vh);
+      ctx.drawImage(v, (W - vw * s) / 2, (H - vh * s) / 2, vw * s, vh * s);
+    } else {
+      const bs = Math.max(W / vw, H / vh);
+      if (HAS_FILTER) ctx.filter = "blur(24px) brightness(0.55)";
+      ctx.drawImage(v, (W - vw * bs) / 2, (H - vh * bs) / 2, vw * bs, vh * bs);
+      if (HAS_FILTER) ctx.filter = "none";
+      else { ctx.fillStyle = "rgba(0,0,0,.65)"; ctx.fillRect(0, 0, W, H); }
+      const s = W / vw;
+      ctx.drawImage(v, 0, (H - vh * s) / 2, W, vh * s);
+    }
+    const t = v.currentTime - c.start;
+    if (c.hook && (layout === "blur" || t < 5)) {
+      ctx.font = "800 54px -apple-system, Impact, sans-serif";
+      ctx.textAlign = "center"; ctx.lineJoin = "round";
+      wrap(ctx, c.hook.toUpperCase(), W - 80).slice(0, 3).forEach((l, i) => {
+        const y = 200 + i * 66;
+        ctx.lineWidth = 10; ctx.strokeStyle = "#000"; ctx.strokeText(l, W / 2, y);
+        ctx.fillStyle = "#fff"; ctx.fillText(l, W / 2, y);
+      });
+    }
+    ctx.fillStyle = "rgba(255,255,255,.25)"; ctx.fillRect(0, H - 10, W, 10);
+    ctx.fillStyle = "#ff3b30"; ctx.fillRect(0, H - 10, W * Math.min(1, t / total), 10);
+  };
+
+  draw();
+  rec.start(1000);
+  await v.play();
+  await new Promise((resolve) => {
+    const tick = () => {
+      draw();
+      onProgress(Math.min(100, ((v.currentTime - c.start) / total) * 100).toFixed(0));
+      if (v.currentTime >= c.end || v.ended) return resolve();
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  v.pause(); rec.stop(); await done;
+  const type = (mime || "video/mp4").split(";")[0];
+  return { blob: new Blob(chunks, { type }), type, name: `short-${Math.round(c.start)}s.${type.includes("webm") ? "webm" : "mp4"}` };
+}
+
 async function renderShort(c, resultEl, btn) {
   if (!window.MediaRecorder) return alert("This browser can't record video. Update iOS to 15 or newer.");
   btn.disabled = true;
-  // Create audio + start playback inside the tap so iOS allows sound.
   const actx = new (window.AudioContext || window.webkitAudioContext)();
-  const v = document.createElement("video");
-  v.playsInline = true; v.src = sh.url; v.preload = "auto";
-  const unlock = v.play().catch(() => {});
+  const v = makeRenderer(sh.url);
   try {
-    await unlock; v.pause();
-    if (v.readyState < 1) await onceEvent(v, "loadedmetadata");
-    const W = 720, H = 1280;
-    const canvas = document.createElement("canvas");
-    canvas.width = W; canvas.height = H;
-    const ctx = canvas.getContext("2d");
-    const src = actx.createMediaElementSource(v);
-    const dest = actx.createMediaStreamDestination();
-    src.connect(dest);
-    const stream = canvas.captureStream(30);
-    dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
-    const mime = pickMime();
-    const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 6e6 } : undefined);
-    const chunks = [];
-    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-    const done = new Promise((r) => (rec.onstop = r));
-
-    v.currentTime = c.start;
-    await onceEvent(v, "seeked");
-    const layout = $("shLayout").value;
-    const total = c.end - c.start;
-    const draw = () => {
-      const vw = v.videoWidth, vh = v.videoHeight;
-      ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
-      if (layout === "crop") {
-        const s = Math.max(W / vw, H / vh);
-        ctx.drawImage(v, (W - vw * s) / 2, (H - vh * s) / 2, vw * s, vh * s);
-      } else {
-        const bs = Math.max(W / vw, H / vh);
-        if (HAS_FILTER) ctx.filter = "blur(24px) brightness(0.55)";
-        ctx.drawImage(v, (W - vw * bs) / 2, (H - vh * bs) / 2, vw * bs, vh * bs);
-        if (HAS_FILTER) ctx.filter = "none";
-        else { ctx.fillStyle = "rgba(0,0,0,.65)"; ctx.fillRect(0, 0, W, H); }
-        const s = W / vw;
-        ctx.drawImage(v, 0, (H - vh * s) / 2, W, vh * s);
-      }
-      const t = v.currentTime - c.start;
-      const showHook = c.hook && (layout === "blur" || t < 5);
-      if (showHook) {
-        ctx.font = "800 54px -apple-system, Impact, sans-serif";
-        ctx.textAlign = "center"; ctx.lineJoin = "round";
-        wrap(ctx, c.hook.toUpperCase(), W - 80).slice(0, 3).forEach((l, i) => {
-          const y = 200 + i * 66;
-          ctx.lineWidth = 10; ctx.strokeStyle = "#000"; ctx.strokeText(l, W / 2, y);
-          ctx.fillStyle = "#fff"; ctx.fillText(l, W / 2, y);
-        });
-      }
-      ctx.fillStyle = "rgba(255,255,255,.25)"; ctx.fillRect(0, H - 10, W, 10);
-      ctx.fillStyle = "#ff3b30"; ctx.fillRect(0, H - 10, W * Math.min(1, t / total), 10);
-    };
-
-    draw();
-    rec.start(1000);
-    await v.play();
-    await new Promise((resolve) => {
-      const tick = () => {
-        draw();
-        const pct = Math.min(100, ((v.currentTime - c.start) / total) * 100);
-        btn.textContent = `Rendering ${pct.toFixed(0)}%`;
-        if (v.currentTime >= c.end || v.ended) return resolve();
-        requestAnimationFrame(tick);
-      };
-      requestAnimationFrame(tick);
-    });
-    v.pause(); rec.stop(); await done; actx.close();
-
-    const type = (mime || "video/mp4").split(";")[0];
-    const blob = new Blob(chunks, { type });
-    const ext = type.includes("webm") ? "webm" : "mp4";
-    const url = URL.createObjectURL(blob);
-    const name = `short-${Math.round(c.start)}s.${ext}`;
+    const out = await renderClip(c, { el: v, actx, layout: $("shLayout").value, onProgress: (p) => (btn.textContent = `Rendering ${p}%`) });
+    const url = URL.createObjectURL(out.blob);
     resultEl.innerHTML = `<video src="${url}" controls playsinline></video>
-      <div class="row"><a download="${name}" href="${url}"><button class="small">💾 Save</button></a>
+      <div class="row"><a download="${out.name}" href="${url}"><button class="small">💾 Save</button></a>
       <button class="small primary send">⬆️ Upload this Short</button></div>`;
     resultEl.querySelector(".send").onclick = () => {
-      setUploadFile(new File([blob], name, { type }));
+      setUploadFile(new File([out.blob], out.name, { type: out.type }));
       $("upTitle").value = c.title || c.hook || "";
       $("upNotes").value = `Short clip. Hook: ${c.hook}. ${$("shNotes").value}`;
       $("upShort").checked = true;
@@ -661,8 +723,214 @@ async function renderShort(c, resultEl, btn) {
     resultEl.innerHTML = `<p class="status err">${esc(e.message)}</p>`;
   } finally {
     btn.disabled = false; btn.textContent = "🎬 Render Short";
-    v.removeAttribute("src");
+    v.removeAttribute("src"); actx.close();
   }
+}
+
+/* ---------------- AUTOPILOT: full video + Shorts from different parts ---------------- */
+// Rendered Shorts wait in IndexedDB until uploaded, so they survive an expired sign-in or a closed app.
+function idb() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open("tubepilot", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("queue", { keyPath: "id" });
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+async function qOp(mode, fn) {
+  const db = await idb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction("queue", mode);
+    const req = fn(tx.objectStore("queue"));
+    tx.oncomplete = () => res(req?.result); tx.onerror = () => rej(tx.error);
+  });
+}
+const qPut = (item) => qOp("readwrite", (s) => s.put(item));
+const qAll = () => qOp("readonly", (s) => s.getAll());
+const qDel = (id) => qOp("readwrite", (s) => s.delete(id));
+
+async function keepAwake() { try { return await navigator.wakeLock?.request("screen"); } catch { return null; } }
+const ytLink = (id) => `<a href="https://youtu.be/${id}" target="_blank" rel="noopener">youtu.be/${id}</a>`;
+
+function stepper(box) {
+  box.hidden = false; box.innerHTML = "<h2>Progress</h2>";
+  return (label) => {
+    const p = document.createElement("p");
+    p.className = "step"; p.textContent = "⏳ " + label;
+    box.appendChild(p);
+    return {
+      update: (t) => (p.textContent = `⏳ ${label} ${t}`),
+      done: (html = "") => (p.innerHTML = `✅ ${esc(label)} ${html}`),
+      fail: (msg) => { p.className = "step err"; p.textContent = `❌ ${label}: ${msg}`; },
+    };
+  };
+}
+
+const au = { file: null, url: null, duration: 0, clips: [], runId: null };
+
+$("auFile").onchange = async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  au.file = f;
+  if (au.url) URL.revokeObjectURL(au.url);
+  au.url = URL.createObjectURL(f);
+  $("auReview").hidden = true; au.clips = [];
+  try {
+    au.duration = await probeDuration(au.url);
+    $("auInfo").textContent = `${(f.size / 1048576).toFixed(0)} MB · ${fmtTime(au.duration)}`;
+  } catch (err) { $("auInfo").textContent = err.message; }
+};
+
+$("auPrepBtn").onclick = async () => {
+  if (!au.file) return alert("Pick your full-length video first.");
+  if (minutesLeft() < 30) {
+    return alert(auth && minutesLeft() > 0
+      ? `Your sign-in only has ${minutesLeft()} min left. Tap “Switch account” or the button at the top to sign in again first, then pick the video again.`
+      : "Sign in with Google first (button above). Then pick your video.");
+  }
+  const btn = $("auPrepBtn"); btn.disabled = true;
+  const st = (m, k) => status("auStatus", m, k);
+  try {
+    if (!au.duration) au.duration = await probeDuration(au.url);
+    const count = +$("auCount").value;
+    let len = +$("auLen").value;
+    if (au.duration < count * len) len = Math.floor(au.duration / count);
+    if (len < 8) throw new Error(`This video is too short to cut ${count} different Shorts from.`);
+    const notes = $("auNotes").value.trim();
+    st("Writing titles…");
+    let r = null;
+    if (aiReady()) {
+      try { r = await aiOptimize({ notes: notes || "(no notes, judge from the frames)", url: au.url, duration: au.duration, isShort: false }); }
+      catch (e) { st(`AI titles skipped: ${e.message}`, "err"); await sleep(1500); }
+    }
+    r ||= freeOptimize(notes || "My new video");
+    $("auTitle").value = r.titles[0].title;
+    $("auDesc").value = r.description;
+    $("auTags").value = r.tags.join(", ");
+    $("auTitleOpts").innerHTML = r.titles.map((t, i) => `<button class="pick" data-i="${i}">${esc(t.title)}<small>${esc(t.why)}</small></button>`).join("");
+    $("auTitleOpts").querySelectorAll(".pick").forEach((b) => (b.onclick = () => ($("auTitle").value = r.titles[b.dataset.i].title)));
+    au.clips = await findMoments({
+      file: au.file, url: au.url, duration: au.duration, len, count, notes,
+      minGap: Math.max(len, au.duration / (count * 2)), // spread out across the video
+      onStatus: st,
+    });
+    au.clips.forEach((c, i) => { if (!c.title) c.title = `${r.titles[0].title.slice(0, 70)} (Part ${i + 1})`; });
+    renderClipCards($("auShorts"), au.clips, { url: au.url, renderable: false });
+    $("auReview").hidden = false;
+    st(`Ready: the full video + ${au.clips.length} Shorts, each from a different part. Check the titles, then tap step 2.`, "ok");
+    $("auReview").scrollIntoView({ behavior: "smooth" });
+  } catch (e) { st(e.message, "err"); }
+  finally { btn.disabled = false; }
+};
+
+$("auGoBtn").onclick = async () => {
+  if (!au.clips.length) return;
+  if (!window.MediaRecorder) return alert("This browser can't record video. Update iOS to 15 or newer.");
+  if (minutesLeft() < 10) return alert("Your Google sign-in has expired. Sign in again (top right), then pick the video again.");
+  const title = $("auTitle").value.trim();
+  if (!title) return alert("Add a title for the full video.");
+  // Inside the tap: unlock audio + one player per Short (iOS needs this for sound).
+  const actx = new (window.AudioContext || window.webkitAudioContext)();
+  const els = au.clips.map(() => makeRenderer(au.url));
+  const btn = $("auGoBtn"), prep = $("auPrepBtn");
+  btn.disabled = true; prep.disabled = true;
+  const step = stepper($("auSteps"));
+  const lock = await keepAwake();
+  const runId = Date.now();
+  const privacy = $("auPrivacy").value, daily = $("auRelease").value === "daily";
+  const categoryId = $("auCategory").value;
+  try {
+    step(`Uploading to channel: ${channelName() || "your channel"}`).done();
+    const s1 = step("Removing metadata from full video");
+    const clean = await stripMetadata(au.file);
+    s1.done(clean.stripped ? `(${clean.changed} items cleaned)` : "(not MP4/MOV, uploaded as is)");
+
+    const s2 = step("Uploading full video");
+    const fullMeta = {
+      snippet: { title, description: $("auDesc").value, categoryId, tags: $("auTags").value.split(",").map((t) => t.trim()).filter(Boolean).slice(0, 30) },
+      status: { privacyStatus: privacy, selfDeclaredMadeForKids: false },
+    };
+    const fullP = uploadVideo(clean.file, fullMeta, (p) => s2.update(`${Math.round(p * 100)}%`));
+    fullP.catch(() => {}); // handled below
+
+    // Render Shorts while the full video uploads.
+    for (let i = 0; i < au.clips.length; i++) {
+      const c = au.clips[i];
+      const s = step(`Rendering Short ${i + 1} (${fmtTime(c.start)}–${fmtTime(c.end)})`);
+      try {
+        const out = await renderClip(c, { el: els[i], actx, layout: $("auLayout").value, onProgress: (p) => s.update(`${p}%`) });
+        const cleanS = await stripMetadata(new File([out.blob], out.name, { type: out.type }));
+        const shortTitle = (c.title || title).slice(0, 90);
+        await qPut({
+          id: `${runId}-${i}`, runId, order: i, blob: cleanS.file, name: out.name, type: out.type,
+          title: /#shorts/i.test(shortTitle) ? shortTitle : `${shortTitle} #Shorts`,
+          hook: c.hook || "", tags: fullMeta.snippet.tags, categoryId, privacy,
+          publishAt: daily ? new Date(Date.now() + (i + 1) * 864e5).toISOString() : null,
+        });
+        s.done("(saved, waiting to upload)");
+      } catch (e) { s.fail(e.message); }
+      finally { els[i].removeAttribute("src"); }
+    }
+
+    try {
+      const full = await fullP;
+      localStorage.setItem(`tp.full.${runId}`, full.id);
+      s2.done(ytLink(full.id));
+    } catch (e) {
+      s2.fail(e.message);
+      step("Shorts are saved on this phone. Tap “Upload waiting Shorts” to send them anyway, or fix the problem and run again").fail("full video not uploaded");
+      return;
+    }
+    await uploadQueuedShorts(step);
+    step("All done. If videos show “Private (locked)”, see README → API audit").done();
+  } catch (e) {
+    step("Stopped").fail(e.message);
+  } finally {
+    lock?.release?.(); actx.close();
+    btn.disabled = false; prep.disabled = false;
+    refreshQueueBanner();
+  }
+};
+
+async function uploadQueuedShorts(step) {
+  const items = (await qAll()).sort((a, b) => a.runId - b.runId || a.order - b.order);
+  for (const it of items) {
+    const s = step(`Uploading Short: ${it.title}`);
+    try {
+      await getToken(2);
+      const fullId = localStorage.getItem(`tp.full.${it.runId}`);
+      const description = [it.hook, fullId && `Full video 👉 https://youtu.be/${fullId}`, "#Shorts"].filter(Boolean).join("\n\n");
+      const later = it.publishAt && new Date(it.publishAt) - Date.now() > 15 * 60000;
+      const status = later
+        ? { privacyStatus: "private", publishAt: it.publishAt, selfDeclaredMadeForKids: false }
+        : { privacyStatus: it.privacy, selfDeclaredMadeForKids: false };
+      const file = it.blob instanceof File ? it.blob : new File([it.blob], it.name, { type: it.type });
+      const v = await uploadVideo(file, { snippet: { title: it.title, description, tags: it.tags, categoryId: it.categoryId }, status }, (p) => s.update(`${Math.round(p * 100)}%`));
+      await qDel(it.id);
+      s.done(ytLink(v.id) + (later ? ` · goes live ${new Date(it.publishAt).toLocaleDateString()}` : ""));
+    } catch (e) { s.fail(`${e.message} (kept on this phone; tap “Upload waiting Shorts” to retry)`); }
+  }
+  refreshQueueBanner();
+}
+
+async function refreshQueueBanner() {
+  let n = 0;
+  try { n = (await qAll()).length; } catch {}
+  const b = $("auQueue");
+  b.hidden = !n;
+  if (!n) return;
+  b.innerHTML = `📦 <b>${n} Short${n > 1 ? "s" : ""} waiting to upload</b> (saved on this phone)<br>
+    <button class="small primary" id="auQueueGo">Upload waiting Shorts</button>
+    <button class="small" id="auQueueClear">Delete them</button>`;
+  $("auQueueGo").onclick = async () => {
+    if (minutesLeft() < 2) return signIn();
+    $("auQueueGo").disabled = true;
+    const lock = await keepAwake();
+    try { await uploadQueuedShorts(stepper($("auSteps"))); } finally { lock?.release?.(); }
+  };
+  $("auQueueClear").onclick = async () => {
+    if (!confirm("Delete the waiting Shorts from this phone?")) return;
+    for (const it of await qAll()) await qDel(it.id);
+    refreshQueueBanner();
+  };
 }
 
 /* ---------------- COUNCIL ---------------- */
@@ -864,5 +1132,11 @@ function renderChecklist() {
 /* ---------------- boot ---------------- */
 loadSettingsForm();
 renderChecklist();
+$("auCategory").innerHTML = $("upCategory").innerHTML;
+const justSignedIn = handleOAuthRedirect();
+renderAuth();
+refreshQueueBanner();
 if (!settings.clientId) showTab("settings");
+else if (justSignedIn) { showTab(localStorage.getItem("tp.returnTab") || "auto"); loadMyChannel(); }
+else if (auth && minutesLeft() >= 1) loadMyChannel();
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});

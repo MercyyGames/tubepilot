@@ -63,3 +63,9 @@ nav.tabs { position: fixed; bottom: 0; left: 0; right: 0; display: flex; backgro
 nav.tabs button { flex: 1; margin: 0; padding: 8px 0 10px; background: none; border-radius: 0; font-size: 11px; color: var(--muted); font-weight: 500; }
 nav.tabs button span { display: block; font-size: 20px; }
 nav.tabs button.active { color: var(--text); }
+.channelbox { font-size: 15px; }
+.step { margin: 6px 0; font-size: 14px; }
+.step.err { color: #ff6b6b; }
+a { color: #6ab0ff; }
+#auShorts .clip, #auReview > h2 { margin-top: 0; }
+#auReview > h2 { padding: 4px 4px 8px; }

@@ -2,6 +2,8 @@
 
 A free iPhone app for your YouTube channel:
 
+- **🚀 Autopilot**: pick one video and TubePilot uploads the **full-length video plus 3 Shorts cut from different parts of it** (never the same moment twice) to your channel. Each Short's description links to the full video. You can release the Shorts all at once or one a day.
+- **Metadata removal**: before *every* upload, it strips GPS location, phone make and model, recording dates, Apple's hidden metadata and the original file name. There's no re-encoding, so quality is identical.
 - **Upload**: upload from your Camera Roll, with title, description, tags, scheduling and a custom thumbnail.
 - **AI optimizer**: looks at your video's frames and notes, then writes 5+ titles, a description, tags, thumbnail text, a hook script, a pinned comment and watch-time tips. A free title score checks every title as you type.
 - **Shorts maker**: finds the best moments in a long video, frames them vertically (9:16) with a hook caption and progress bar, renders them on your phone, and sends them straight to Upload.
@@ -37,13 +39,15 @@ It's a web app you add to your Home Screen. It opens full screen like a normal a
 4. **APIs & Services → Credentials → Create credentials → OAuth client ID**:
    - Type: **Web application**
    - Authorized JavaScript origins: `https://YOUR-NAME.github.io`
+   - **Authorized redirect URIs**: your exact app address, including the trailing slash, e.g. `https://YOUR-NAME.github.io/REPO-NAME/`
 5. Copy the Client ID (it ends in `.apps.googleusercontent.com`).
 
 ### 3. Install on your iPhone
 1. Open your app URL in **Safari**.
 2. Tap **Share → Add to Home Screen**.
 3. Open TubePilot from the Home Screen, go to **Settings**, paste the Client ID and tap **Save**.
-4. Optional: paste a Claude API key from <https://console.anthropic.com/> to turn on the AI features.
+4. Tap **Sign in with Google** (top right) and choose the Google account, and the channel if you have several, that you want to upload to. The button then shows your channel name, so you always know where uploads go.
+5. Optional: paste a Claude API key from <https://console.anthropic.com/> to turn on the AI features.
 
 ---
 
@@ -62,8 +66,14 @@ Other limits:
 - Shorts render in real time, so a 30-second Short takes about 30 seconds.
 - For very large videos (over about 600 MB), the moment finder spreads clips evenly instead of analysing audio, to save phone memory.
 
+## Using Autopilot
+1. **Sign in first**, then pick your video. The app reloads during sign-in, which would clear a picked video.
+2. Tap **1. Prepare**: it writes titles and finds the best moments. Edit anything you like.
+3. Tap **2. Render & upload everything** and keep the app open with the screen on. Shorts render while the full video uploads.
+4. Google sign-ins last 1 hour. If one runs out, or the app closes, the finished Shorts stay saved on your phone. Sign in again and tap **Upload waiting Shorts**.
+
 ## Honest note on growth
 No app can guarantee subscribers. TubePilot handles the things that move the numbers: packaging (titles and thumbnails), hooks and retention, a steady supply of Shorts, consistency, and learning from what already works. What you put in front of the camera is still up to you.
 
 ## Privacy
-Your Client ID and Claude key are stored only on your phone, in the browser's local storage. Video files go straight from your phone to YouTube. AI features send your notes and a few low-resolution frames to Anthropic.
+Every video has its location, device and date metadata removed before upload. Your Client ID, Claude key and Google sign-in are stored only on your phone, in the browser's local storage. Video files go straight from your phone to YouTube. AI features send your notes and a few low-resolution frames to Anthropic.

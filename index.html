@@ -22,7 +22,56 @@
 
 <main>
   <!-- UPLOAD -->
-  <section id="tab-upload" class="tab active">
+  <section id="tab-auto" class="tab active">
+    <div class="card">
+      <h2>🚀 Autopilot</h2>
+      <p class="hint">One video in → the full video <b>plus Shorts cut from different parts of it</b>, all uploaded to your channel. Location, device and date metadata is removed from every file first.</p>
+      <div id="auChannel" class="channelbox"></div>
+    </div>
+    <div id="auQueue" class="card" hidden></div>
+    <div class="card">
+      <h2>1. Your full-length video</h2>
+      <input type="file" id="auFile" accept="video/*">
+      <p class="hint" id="auInfo"></p>
+      <textarea id="auNotes" rows="3" placeholder="What's it about? (helps titles and hooks)"></textarea>
+      <div class="grid2">
+        <label>Shorts
+          <select id="auCount"><option>2</option><option selected>3</option><option>4</option><option>5</option></select></label>
+        <label>Short length
+          <select id="auLen"><option value="15">15 s</option><option value="30" selected>30 s</option><option value="45">45 s</option><option value="58">58 s</option></select></label>
+      </div>
+      <label>Shorts layout
+        <select id="auLayout">
+          <option value="blur">Fit + blurred background</option>
+          <option value="crop">Fill (center crop)</option>
+        </select></label>
+      <div class="grid2">
+        <label>Visibility
+          <select id="auPrivacy"><option value="public">Public</option><option value="unlisted">Unlisted</option><option value="private">Private</option></select></label>
+        <label>Shorts release
+          <select id="auRelease"><option value="now">All now</option><option value="daily">1 per day</option></select></label>
+      </div>
+      <button id="auPrepBtn" class="primary big">1. Prepare (titles + pick moments)</button>
+      <p id="auStatus" class="status"></p>
+    </div>
+    <div id="auReview" hidden>
+      <div class="card">
+        <h2>Full video</h2>
+        <label>Title <input id="auTitle" maxlength="100"></label>
+        <div id="auTitleOpts"></div>
+        <label>Description <textarea id="auDesc" rows="5"></textarea></label>
+        <label>Tags <input id="auTags"></label>
+        <label>Category <select id="auCategory"></select></label>
+      </div>
+      <h2>Shorts (each from a different part)</h2>
+      <div id="auShorts"></div>
+      <button id="auGoBtn" class="primary big">2. Render &amp; upload everything</button>
+      <p class="hint">Keep the app open and the screen on until it finishes. Shorts render in real time while the full video uploads.</p>
+    </div>
+    <div id="auSteps" class="card" hidden></div>
+  </section>
+
+  <section id="tab-upload" class="tab">
     <div class="card">
       <h2>1. Pick a video</h2>
       <input type="file" id="upFile" accept="video/*">
@@ -208,14 +257,14 @@
 </main>
 
 <nav class="tabs">
-  <button data-tab="upload" class="active"><span>⬆️</span>Upload</button>
+  <button data-tab="auto" class="active"><span>🚀</span>Auto</button>
+  <button data-tab="upload"><span>⬆️</span>Upload</button>
   <button data-tab="shorts"><span>✂️</span>Shorts</button>
   <button data-tab="council"><span>🏛</span>Council</button>
   <button data-tab="channel"><span>📈</span>Channel</button>
   <button data-tab="settings"><span>⚙️</span>Settings</button>
 </nav>
 
-<script src="https://accounts.google.com/gsi/client" async></script>
 <script type="module" src="app.js"></script>
 </body>
 </html>
