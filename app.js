@@ -384,6 +384,65 @@ function composePicture(img, W, H) {
   return c;
 }
 
+const SHAPES = { wide: [1280, 720], tall: [720, 1280], square: [1080, 1080] };
+
+// Records the picture with the audio playing over it. `r` must come from makeRenderer(audioUrl),
+// created inside a tap. Takes as long as the audio. Returns the raw recording.
+async function makeAudioVideo({ image, shape, r, onProgress = () => {} }) {
+  const [W, H] = SHAPES[shape] || SHAPES.wide;
+  const pic = composePicture(await loadPicture(image), W, H);
+  const v = r.v;
+  await loaded(v, 1);
+  const dur = v.duration;
+  if (!isFinite(dur) || dur <= 0) throw new Error("That audio file can't be read here. Try an MP3 or M4A.");
+  await seekTo(v, 0);
+  const canvas = document.createElement("canvas");
+  canvas.width = W; canvas.height = H;
+  $("stage").appendChild(canvas);
+  const ctx = canvas.getContext("2d");
+  const stream = canvas.captureStream(30);
+  r.dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
+  const mime = pickMime();
+  const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 2e6, audioBitsPerSecond: 192000 } : undefined);
+  const chunks = [];
+  rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  const stopped = new Promise((res) => (rec.onstop = res));
+  try {
+    await r.actx.resume?.();
+    ctx.drawImage(pic, 0, 0);
+    rec.start(1000);
+    await v.play();
+    await new Promise((resolve, reject) => {
+      let lastT = v.currentTime, lastMove = performance.now(), retries = 0;
+      const tick = () => {
+        ctx.drawImage(pic, 0, 0);
+        onProgress(v.currentTime, dur);
+        if (v.ended || v.currentTime >= dur - 0.05) return resolve();
+        const now = performance.now();
+        if (v.currentTime !== lastT) { lastT = v.currentTime; lastMove = now; retries = 0; }
+        else if (now - lastMove > 2500) {
+          if (++retries > 4) return reject(new Error("Making the video got stuck (a call, or the app left the screen?). Keep the app open and try again."));
+          r.actx.resume?.(); v.play().catch(() => {}); lastMove = now;
+        }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    ctx.drawImage(pic, 0, 0);
+    await sleep(300); // let the last bit of sound reach the recorder
+  } finally {
+    v.pause();
+    if (rec.state !== "inactive") rec.stop();
+    stream.getVideoTracks().forEach((t) => t.stop());
+    canvas.remove();
+  }
+  await stopped;
+  const type = (mime || "video/mp4").split(";")[0];
+  return { file: new File(chunks, `video.${type.includes("webm") ? "webm" : "mp4"}`, { type, lastModified: Date.now() }), duration: dur };
+}
+
+const audioTitle = (f) => f.name.replace(/\.[^.]+$/, "").replace(/_+/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
+
 $("mvGo").onclick = async () => {
   if (mv.busy) return;
   if (!mv.audio || !mv.image) return alert("Choose an audio file (MP3) and a picture first.");
@@ -401,66 +460,23 @@ $("mvGo").onclick = async () => {
   const aurl = URL.createObjectURL(mv.audio);
   const r = makeRenderer(aurl); // inside the tap, so iPhone lets the sound play into the recording
   const wake = await keepAwake();
-  let canvas = null, stream = null, rec = null;
   try {
     status("mvStatus", "Loading audio and picture…");
-    const [W, H] = { wide: [1280, 720], tall: [720, 1280], square: [1080, 1080] }[$("mvShape").value];
-    const pic = composePicture(await loadPicture(mv.image), W, H);
-    const v = r.v;
-    await loaded(v, 1);
-    const dur = v.duration;
-    if (!isFinite(dur) || dur <= 0) throw new Error("That audio file can't be read here. Try an MP3 or M4A.");
-    if ($("mvShape").value === "tall" && dur > 180) status("mvStatus", "Note: over 3 minutes, so YouTube will treat it as a normal video, not a Short.");
-    await seekTo(v, 0);
-
-    canvas = document.createElement("canvas");
-    canvas.width = W; canvas.height = H;
-    $("stage").appendChild(canvas);
-    const ctx = canvas.getContext("2d");
-    stream = canvas.captureStream(30);
-    r.dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
-    const mime = pickMime();
-    rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 2e6, audioBitsPerSecond: 192000 } : undefined);
-    const chunks = [];
-    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-    const stopped = new Promise((res) => (rec.onstop = res));
-
-    await r.actx.resume?.();
-    ctx.drawImage(pic, 0, 0);
-    rec.start(1000);
-    await v.play();
-    await new Promise((resolve, reject) => {
-      let lastT = v.currentTime, lastMove = performance.now(), retries = 0;
-      const tick = () => {
-        ctx.drawImage(pic, 0, 0);
-        const pct = Math.min(100, (v.currentTime / dur) * 100);
-        bar.firstElementChild.style.width = `${pct.toFixed(0)}%`;
-        status("mvStatus", `Making video… ${fmtTime(v.currentTime)} / ${fmtTime(dur)}. It takes as long as the audio, so keep the app open and the screen on.`);
-        if (v.ended || v.currentTime >= dur - 0.05) return resolve();
-        const now = performance.now();
-        if (v.currentTime !== lastT) { lastT = v.currentTime; lastMove = now; retries = 0; }
-        else if (now - lastMove > 2500) {
-          if (++retries > 4) return reject(new Error("Making the video got stuck (a call, or the app left the screen?). Keep the app open and try again."));
-          r.actx.resume?.(); v.play().catch(() => {}); lastMove = now;
-        }
-        requestAnimationFrame(tick);
-      };
-      requestAnimationFrame(tick);
+    const shape = $("mvShape").value;
+    const made = await makeAudioVideo({
+      image: mv.image, shape, r,
+      onProgress: (t, d) => {
+        bar.firstElementChild.style.width = `${Math.min(100, (t / d) * 100).toFixed(0)}%`;
+        status("mvStatus", `Making video… ${fmtTime(t)} / ${fmtTime(d)}. It takes as long as the audio, so keep the app open and the screen on.${shape === "tall" && d > 180 ? "\nOver 3 minutes, so YouTube will treat it as a normal video, not a Short." : ""}`);
+      },
     });
-    ctx.drawImage(pic, 0, 0);
-    await new Promise((res) => setTimeout(res, 300)); // let the last bit of sound reach the recorder
-    rec.stop();
-    await stopped;
-
-    const type = (mime || "video/mp4").split(";")[0];
-    const made = new File(chunks, `video.${type.includes("webm") ? "webm" : "mp4"}`, { type });
+    const dur = made.duration;
     status("mvStatus", "Removing metadata…");
-    const clean = await stripMetadata(made);
-    const title = $("mvTitle").value.trim().slice(0, 100) || mv.audio.name.replace(/\.[^.]+$/, "").replace(/[_]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
+    const clean = await stripMetadata(made.file);
     setUploadFile(clean.file);
-    $("upTitle").value = title; renderTitleScore();
+    $("upTitle").value = $("mvTitle").value.trim().slice(0, 100) || audioTitle(mv.audio); renderTitleScore();
     $("upCategory").value = "10";
-    if ($("mvShape").value === "tall" && dur <= 180) $("upShort").checked = true;
+    if (shape === "tall" && dur <= 180) $("upShort").checked = true;
     bar.firstElementChild.style.width = "100%";
     if (autoUp) {
       status("mvStatus", `Video ready ✓ ${fmtTime(dur)}. MP3 tags, photo EXIF, location and dates were not copied.\nUploading to ${channelName() || "your channel"}… keep the app open.`, "ok");
@@ -475,9 +491,6 @@ $("mvGo").onclick = async () => {
   } catch (e) {
     status("mvStatus", e.message, "err");
   } finally {
-    if (rec && rec.state !== "inactive") rec.stop();
-    stream?.getVideoTracks().forEach((t) => t.stop());
-    canvas?.remove();
     r.close();
     URL.revokeObjectURL(aurl);
     wake?.release?.().catch?.(() => {});
@@ -1100,7 +1113,7 @@ $("auFile").onchange = async (e) => {
   const f = e.target.files[0];
   e.target.value = ""; // lets you pick the same video again later
   if (!f) return;
-  au.file = f;
+  au.file = f; au.loudFile = null;
   if (au.url) URL.revokeObjectURL(au.url);
   au.url = URL.createObjectURL(f);
   $("auReview").hidden = true; au.clips = [];
@@ -1116,6 +1129,59 @@ $("auFile").onchange = async (e) => {
   if (!r) return status("auStatus", "Ready. Tap “Render & upload everything” below.", "ok");
   r.setSource(au.url);
   await runAutopilot(r);
+};
+
+/* Autopilot from an MP3 + picture: make the full video first, then the usual cut + upload. */
+const am = { audio: null, image: null };
+function amShowInfo() {
+  $("amInfo").innerHTML = `${am.audio ? `🎵 ${esc(am.audio.name)}` : "🎵 no audio yet"}<br>${am.image ? `🖼 ${esc(am.image.name)}` : "🖼 no picture yet"}`;
+}
+$("amAudio").onchange = (e) => { if (e.target.files[0]) am.audio = e.target.files[0]; e.target.value = ""; amShowInfo(); };
+$("amImage").onchange = (e) => { if (e.target.files[0]) am.image = e.target.files[0]; e.target.value = ""; amShowInfo(); };
+
+$("amGo").onclick = async () => {
+  if (autopilotRunning || queueBusy || am.busy) return alert("An upload is already running. Wait for it to finish.");
+  if (!am.audio || !am.image) return alert("Choose your audio (MP3) and a picture first.");
+  if (!window.MediaRecorder) return alert("This browser can't record video. Update iOS to 15 or newer.");
+  const problem = signInProblem();
+  if (problem) return alert(problem.replace("pick your video", "tap the button again").replace("pick the video", "tap the button again"));
+  if (!$("auNotes").value.trim() && !aiReady()) { $("auNotes").focus(); return alert("First type one line about it (box 1), e.g. the song name, so I can write the titles."); }
+  au.primed?.close(); au.primed = null;
+  am.busy = true;
+  const btn = $("amGo"); btn.disabled = true;
+  const aurl = URL.createObjectURL(am.audio);
+  const r = makeRenderer(aurl); // inside the tap: iPhone allows the sound into the recordings
+  const wake = await keepAwake();
+  let handedOff = false;
+  try {
+    $("auReview").hidden = true; au.clips = [];
+    $("auStatus").scrollIntoView({ behavior: "smooth", block: "center" });
+    status("auStatus", "Loading audio and picture…");
+    const made = await makeAudioVideo({
+      image: am.image, shape: $("amShape").value, r,
+      onProgress: (t, d) => status("auStatus", `Making the full video from your audio… ${fmtTime(t)} / ${fmtTime(d)}\nIt takes as long as the audio. Keep the app open and the screen on.`),
+    });
+    au.file = made.file; au.loudFile = am.audio; au.duration = made.duration;
+    if (au.url) URL.revokeObjectURL(au.url);
+    au.url = URL.createObjectURL(made.file);
+    $("auInfo").textContent = `Made from ${am.audio.name} · ${fmtTime(made.duration)}`;
+    $("auCategory").value = "10";
+    if (!(await prepare())) return;
+    // Song titles: without AI, use the user's own line (e.g. the song name) rather than vlog-style templates.
+    if (!aiReady()) $("auTitle").value = ($("auNotes").value.trim() || audioTitle(am.audio)).replace(/[<>]/g, "").slice(0, 100);
+    if (!$("auAuto").checked) return; // review first; "Render & upload everything" makes a new player
+    r.setSource(au.url);
+    handedOff = true;
+    am.busy = false; btn.disabled = false;
+    await runAutopilot(r);
+  } catch (e) {
+    status("auStatus", e.message, "err");
+  } finally {
+    if (!handedOff) r.close();
+    URL.revokeObjectURL(aurl);
+    wake?.release?.().catch?.(() => {});
+    am.busy = false; btn.disabled = false;
+  }
 };
 
 $("auPrepBtn").onclick = () => {
@@ -1154,7 +1220,7 @@ async function prepare() {
     $("auTitleOpts").innerHTML = r.titles.map((t, i) => `<button class="pick" data-i="${i}">${esc(t.title)}<small>${esc(t.why)}</small></button>`).join("");
     $("auTitleOpts").querySelectorAll(".pick").forEach((b) => (b.onclick = () => ($("auTitle").value = r.titles[b.dataset.i].title)));
     au.clips = await findMoments({
-      file: au.file, url: au.url, duration: au.duration, len, count, notes,
+      file: au.loudFile || au.file, url: au.url, duration: au.duration, len, count, notes,
       minGap: Math.max(len, au.duration / (count * 2)), // spread out across the video
       onStatus: st,
     });

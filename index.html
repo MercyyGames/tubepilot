@@ -53,6 +53,22 @@
       <label class="check auto"><input type="checkbox" id="auAuto" checked> ⚡ Fully automatic: clean, cut and upload as soon as I pick the video</label>
       <label class="filebtn big pickvideo">2. 🎬 Choose video<input type="file" id="auFile" accept="video/*" hidden></label>
       <p class="hint" id="auInfo"></p>
+      <details class="mp3auto">
+        <summary>🎵 No video? Use an MP3 + picture instead</summary>
+        <p class="hint">Makes the full video from your audio and picture, then cuts Shorts from different parts of the song and uploads everything. MP3 tags and photo EXIF are never copied.</p>
+        <div class="row">
+          <label class="filebtn">🎵 Choose audio<input type="file" id="amAudio" accept="audio/*,.mp3,.m4a,.wav,.aac" hidden></label>
+          <label class="filebtn">🖼 Choose picture<input type="file" id="amImage" accept="image/*" hidden></label>
+        </div>
+        <p class="hint" id="amInfo">No audio or picture chosen yet.</p>
+        <label>Full video shape
+          <select id="amShape">
+            <option value="wide">Wide 16:9 (normal video)</option>
+            <option value="square">Square 1:1</option>
+            <option value="tall">Tall 9:16</option>
+          </select></label>
+        <button id="amGo" class="primary big">🎬 Make video + Shorts &amp; upload</button>
+      </details>
       <button id="auPrepBtn" class="big">Prepare only (check titles before uploading)</button>
       <p id="auStatus" class="status"></p>
     </div>

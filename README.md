@@ -81,6 +81,7 @@ Google sign-ins last 1 hour. If one runs out, or the app closes, the finished Sh
 
 ### MP3 + picture → video
 Upload tab → **🎵 Or make a video from an MP3 + picture**. Choose the audio and a picture, pick the shape (16:9, 9:16 Short or square), add a title and tap **Make video**. With **Upload straight to YouTube** on (the default), it is uploaded to your channel as soon as it's made. Only the sound and the picture's pixels are used, so MP3 tags and photo EXIF (location, phone, dates) never reach YouTube. Making the video takes as long as the audio plays, so keep the app open.
+In **Autopilot**, open **🎵 No video? Use an MP3 + picture instead**, choose the audio and picture and tap **Make video + Shorts & upload**: it makes the full video, cuts Shorts from different parts of the song (loudest parts first) and uploads them all.
 
 ## Honest note on growth
 No app can guarantee subscribers. TubePilot handles the things that move the numbers: packaging (titles and thumbnails), hooks and retention, a steady supply of Shorts, consistency, and learning from what already works. What you put in front of the camera is still up to you.

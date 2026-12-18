@@ -78,3 +78,7 @@ code { background: #111116; padding: 1px 5px; border-radius: 5px; font-size: 13p
 .pickvideo { display: block; text-align: center; background: var(--accent); color: #fff; margin: 12px 0 0; }
 label.check.auto { margin-top: 14px; font-weight: 600; }
 .removed { font-size: 13px; color: var(--muted); }
+
+details.mp3auto { margin: 12px 0; border: 1px solid #2a2a33; border-radius: 12px; padding: 10px 12px; }
+details.mp3auto summary { cursor: pointer; font-weight: 600; }
+details.mp3auto[open] summary { margin-bottom: 8px; }
