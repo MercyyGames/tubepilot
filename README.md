@@ -28,9 +28,10 @@ It's a web app you add to your Home Screen. It opens full screen like a normal a
 ## Setup (about 15 minutes, once)
 
 ### 1. Put the app online (free)
-1. Create a GitHub repository and upload everything in this folder.
-2. In the repository, go to **Settings → Pages → Branch: main / root → Save**.
-3. Your app is now at `https://YOUR-NAME.github.io/REPO-NAME/`.
+1. Create a **public** GitHub repository and upload everything in this folder, including the hidden `.github` folder.
+2. In the repository, go to **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+3. Open the **Actions** tab: "Deploy app to GitHub Pages" runs on every push and takes about a minute. If it hasn't run, open it and tap **Run workflow**.
+4. Your app is now at `https://YOUR-NAME.github.io/REPO-NAME/`.
 
 ### 2. Get a Google OAuth Client ID (free)
 1. Go to <https://console.cloud.google.com/> and create a project.
@@ -62,7 +63,9 @@ To make API uploads public:
 Other limits:
 - Custom thumbnails need a **phone-verified** channel (youtube.com/verify).
 - The default quota is 10,000 units a day, and one upload costs about 1,600, so roughly 6 uploads a day. You can request more in Google Cloud.
-- Keep the app open during uploads and Shorts rendering. iOS pauses background web apps.
+- Keep the app open during uploads and Shorts rendering. iOS pauses background web apps. For long jobs, set **Settings → Display & Brightness → Auto-Lock → Never** (set it back after).
+- Videos over 15 minutes need a verified channel (youtube.com/verify).
+- "1 per day" Shorts scheduling only applies when visibility is **Public**. Private and Unlisted Shorts are never auto-published.
 - Shorts render in real time, so a 30-second Short takes about 30 seconds.
 - For very large videos (over about 600 MB), the moment finder spreads clips evenly instead of analysing audio, to save phone memory.
 

@@ -49,7 +49,7 @@
         <label>Visibility
           <select id="auPrivacy"><option value="public">Public</option><option value="unlisted">Unlisted</option><option value="private">Private</option></select></label>
         <label>Shorts release
-          <select id="auRelease"><option value="now">All now</option><option value="daily">1 per day</option></select></label>
+          <select id="auRelease"><option value="now">All now</option><option value="daily">1 per day (Public only)</option></select></label>
       </div>
       <button id="auPrepBtn" class="primary big">1. Prepare (titles + pick moments)</button>
       <p id="auStatus" class="status"></p>
@@ -66,7 +66,7 @@
       <h2>Shorts (each from a different part)</h2>
       <div id="auShorts"></div>
       <button id="auGoBtn" class="primary big">2. Render &amp; upload everything</button>
-      <p class="hint">Keep the app open and the screen on until it finishes. Shorts render in real time while the full video uploads.</p>
+      <p class="hint">Keep the app open until it finishes. Shorts render in real time while the full video uploads. For long jobs, set iPhone Settings → Display &amp; Brightness → Auto-Lock to “Never” (set it back after).</p>
     </div>
     <div id="auSteps" class="card" hidden></div>
   </section>
@@ -255,6 +255,8 @@
     <p id="setStatus" class="status"></p>
   </section>
 </main>
+
+<div id="stage" aria-hidden="true"></div>
 
 <nav class="tabs">
   <button data-tab="auto" class="active"><span>🚀</span>Auto</button>

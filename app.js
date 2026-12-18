@@ -89,7 +89,13 @@ async function ai({ system, content, schema, maxTokens = 16000, effort = "medium
   }
   let res;
   try {
-    res = await client.beta.messages.create(req);
+    try {
+      res = await client.beta.messages.create(req);
+    } catch (e) {
+      if (!(e instanceof Anthropic.BadRequestError) || !req.fallbacks) throw e;
+      delete req.fallbacks; delete req.betas; // older accounts/models: plain request
+      res = await client.beta.messages.create(req);
+    }
   } catch (e) {
     if (e instanceof Anthropic.AuthenticationError) throw new Error("Claude rejected the API key. Check it in Settings.");
     if (e instanceof Anthropic.RateLimitError) throw new Error("Claude rate limit hit. Wait a minute and try again.");
@@ -117,7 +123,7 @@ const SCOPES = [
   "https://www.googleapis.com/auth/yt-analytics.readonly",
 ].join(" ");
 let auth = JSON.parse(localStorage.getItem("tp.auth") || "null");
-const redirectUri = () => location.origin + location.pathname;
+const redirectUri = () => location.origin + location.pathname.replace(/index\.html$/, "");
 
 function signIn(switchAccount = false) {
   if (!settings.clientId) { showTab("settings"); return alert("Add your Google OAuth Client ID in Settings first (see README)."); }
@@ -142,6 +148,7 @@ function handleOAuthRedirect() {
   if (!(h.get("scope") || "").includes("youtube.upload")) alert("You didn't allow uploading. Sign in again and tick every box Google shows.");
   auth = { token: h.get("access_token"), expiry: Date.now() + (+h.get("expires_in") || 3600) * 1000 };
   localStorage.setItem("tp.auth", JSON.stringify(auth));
+  localStorage.removeItem("tp.channel"); // may be a different account now
   return true;
 }
 
@@ -173,19 +180,23 @@ async function loadMyChannel() {
     const c = (await gapi("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true")).items?.[0];
     if (!c) { alert("This Google account has no YouTube channel yet. Create one in the YouTube app, or switch account."); localStorage.removeItem("tp.channel"); }
     else localStorage.setItem("tp.channel", JSON.stringify({ id: c.id, title: c.snippet.title }));
-  } catch (e) { console.warn(e); }
+  } catch (e) { console.warn(e); localStorage.removeItem("tp.channel"); }
   renderAuth();
 }
 
 function renderAuth() {
-  const name = auth && minutesLeft() >= 1 ? channelName() : null;
-  $("authBtn").textContent = name ? `📺 ${name}` : "Sign in with Google";
+  const signedIn = auth && minutesLeft() >= 1;
+  const name = signedIn ? channelName() : null;
+  $("authBtn").textContent = name ? `📺 ${name}` : signedIn ? "Signed in (channel?)" : "Sign in with Google";
   const box = $("auChannel");
   box.innerHTML = name
     ? `Uploading to: <b>${esc(name)}</b> <span class="hint">(${minutesLeft()} min left on sign-in)</span><br><button class="small" id="auSwitch">Switch account / channel</button>`
+    : signedIn
+    ? `Signed in, but couldn't confirm your channel yet.<br><button class="small primary" id="auRetryCh">Check again</button> <button class="small" id="auSwitch">Switch account / channel</button>`
     : `<b>Not signed in.</b> Sign in <u>before</u> picking your video (the app reloads during sign-in).<br><button class="small primary" id="auSignIn">Sign in with Google</button>`;
   if ($("auSwitch")) $("auSwitch").onclick = () => signIn(true);
   if ($("auSignIn")) $("auSignIn").onclick = () => signIn();
+  if ($("auRetryCh")) $("auRetryCh").onclick = () => loadMyChannel();
 }
 
 $("authBtn").onclick = () => {
@@ -194,7 +205,30 @@ $("authBtn").onclick = () => {
   } else signIn();
 };
 
+function safeMeta(meta) {
+  meta = structuredClone(meta);
+  const sn = meta.snippet;
+  const clean = (x) => String(x ?? "").replace(/[<>]/g, "");
+  sn.title = clean(sn.title).replace(/\s+/g, " ").trim().slice(0, 100) || "New video";
+  let d = clean(sn.description);
+  const bytes = (x) => new TextEncoder().encode(x).length;
+  while (bytes(d) > 4900) d = d.slice(0, -100);
+  sn.description = d;
+  const tags = [];
+  let total = 0;
+  for (let t of sn.tags || []) {
+    t = clean(t).replace(/[,"]/g, " ").replace(/\s+/g, " ").trim();
+    if (!t || t.length > 100 || tags.includes(t)) continue;
+    const cost = t.length + (t.includes(" ") ? 2 : 0) + (tags.length ? 1 : 0); // YouTube counts quotes + commas
+    if (total + cost > 480) break;
+    tags.push(t); total += cost;
+  }
+  sn.tags = tags;
+  return meta;
+}
+
 async function uploadVideo(file, meta, onProgress) {
+  meta = safeMeta(meta);
   const token = await getToken();
   const init = await fetch("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status", {
     method: "POST",
@@ -235,25 +269,56 @@ async function setThumbnail(videoId, blob) {
 }
 
 /* ---------------- frame helpers ---------------- */
-function onceEvent(el, ev) { return new Promise((r) => el.addEventListener(ev, r, { once: true })); }
+// Waits for a media event, but never forever: fails on "error" or after a timeout.
+function onceEvent(el, ev, ms = 20000) {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => { clearTimeout(timer); el.removeEventListener(ev, ok); el.removeEventListener("error", bad); };
+    const ok = (e) => { cleanup(); resolve(e); };
+    const bad = () => { cleanup(); reject(new Error("This video can't be read on this phone. Try exporting it as MP4/MOV.")); };
+    const timer = setTimeout(() => { cleanup(); reject(new Error("The video stopped responding. Close other apps and try again.")); }, ms);
+    el.addEventListener(ev, ok, { once: true });
+    el.addEventListener("error", bad, { once: true });
+  });
+}
+
+// iOS only loads video frames for elements that are in the page and have been played once.
+function stagedVideo(url, preload = "auto") {
+  const v = document.createElement("video");
+  v.muted = true; v.playsInline = true; v.preload = preload; v.src = url;
+  $("stage").appendChild(v);
+  v.dispose = () => { v.pause(); v.removeAttribute("src"); v.load(); v.remove(); };
+  return v;
+}
+async function loaded(v, need = 2) {
+  if (v.readyState >= need) return;
+  const ev = need >= 2 ? "loadeddata" : "loadedmetadata";
+  const p = onceEvent(v, ev);
+  v.play().catch(() => {});
+  await p;
+  v.pause();
+}
+async function seekTo(v, t) {
+  const p = onceEvent(v, "seeked", 15000);
+  v.currentTime = Math.min(Math.max(0, t), Math.max(0, v.duration - 0.1));
+  await p;
+}
 
 async function grabFrames(url, times, width = 384) {
-  const v = document.createElement("video");
-  v.muted = true; v.playsInline = true; v.preload = "auto"; v.src = url;
-  await onceEvent(v, "loadeddata");
-  const c = document.createElement("canvas");
-  const h = Math.round(width * (v.videoHeight / v.videoWidth || 9 / 16));
-  c.width = width; c.height = h;
-  const ctx = c.getContext("2d");
-  const out = [];
-  for (const t of times) {
-    v.currentTime = Math.min(Math.max(0, t), Math.max(0, v.duration - 0.1));
-    await onceEvent(v, "seeked");
-    ctx.drawImage(v, 0, 0, width, h);
-    out.push(c.toDataURL("image/jpeg", 0.6));
-  }
-  v.removeAttribute("src"); v.load();
-  return out;
+  const v = stagedVideo(url);
+  try {
+    await loaded(v);
+    const c = document.createElement("canvas");
+    const h = Math.round(width * (v.videoHeight / v.videoWidth || 9 / 16));
+    c.width = width; c.height = h;
+    const ctx = c.getContext("2d");
+    const out = [];
+    for (const t of times) {
+      await seekTo(v, t);
+      ctx.drawImage(v, 0, 0, width, h);
+      out.push(c.toDataURL("image/jpeg", 0.6));
+    }
+    return out;
+  } finally { v.dispose(); }
 }
 const imgBlock = (dataUrl) => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: dataUrl.split(",")[1] } });
 
@@ -262,6 +327,11 @@ const up = { file: null, url: null, thumbBlob: null };
 
 function setUploadFile(file) {
   up.file = file;
+  up.thumbBlob = null; up.thumbSource = null;
+  $("thumbCanvas").hidden = true; $("thumbText").value = "";
+  $("upTitle").value = ""; $("upDesc").value = ""; $("upTags").value = "";
+  $("optOut").innerHTML = ""; $("upShort").checked = false; $("upStatus").textContent = "";
+  renderTitleScore();
   if (up.url) URL.revokeObjectURL(up.url);
   up.url = URL.createObjectURL(file);
   const v = $("upPreview");
@@ -317,7 +387,18 @@ function freeOptimize(notes) {
   };
 }
 
+function normalizeOpt(r, notes) {
+  const free = freeOptimize(notes || "My new video");
+  r = { ...r };
+  r.titles = (r.titles || []).filter((t) => t?.title?.trim());
+  if (!r.titles.length) r.titles = free.titles;
+  if (!Array.isArray(r.tags)) r.tags = free.tags;
+  if (typeof r.description !== "string") r.description = free.description;
+  return r;
+}
+
 function renderOptimizer(r) {
+  r = normalizeOpt(r, $("upNotes").value);
   const out = $("optOut");
   let html = "<h3>Pick a title</h3>";
   html += r.titles.map((t, i) => `<button class="pick" data-i="${i}">${esc(t.title)}<small>${esc(t.why)} · score ${scoreTitle(t.title).score}</small></button>`).join("");
@@ -433,6 +514,7 @@ $("uploadBtn").onclick = async () => {
   if (privacy === "schedule") {
     const when = $("upSchedule").value;
     if (!when) return alert("Pick a date and time to publish.");
+    if (new Date(when) - Date.now() < 20 * 60000) return alert("Pick a publish time at least 20 minutes from now.");
     publishAt = new Date(when).toISOString();
     privacy = "private";
   }
@@ -478,14 +560,20 @@ $("shFile").onchange = (e) => {
   status("shStatus", `${f.name} loaded.`);
 };
 
-async function loudnessCurve(file, step = 0.5) {
-  // Decoding audio of huge files can exhaust phone memory: skip above ~600 MB.
-  if (file.size > 600 * 1048576) return null;
+async function loudnessCurve(file, duration, step = 0.5) {
+  // Whole-file audio decoding is memory-hungry on phones: only for files <= 300 MB and <= 15 min.
+  // Longer or bigger videos use the motion scan instead.
+  if (file.size > 300 * 1048576 || !(duration > 0) || duration > 15 * 60) return null;
   try {
     const buf = await file.arrayBuffer();
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const audio = await ctx.decodeAudioData(buf);
-    ctx.close();
+    let audio;
+    try {
+      // Decode at a low sample rate to keep memory small.
+      audio = await new OfflineAudioContext(1, 1, 22050).decodeAudioData(buf);
+    } catch {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      try { audio = await ctx.decodeAudioData(buf); } finally { ctx.close(); }
+    }
     const data = audio.getChannelData(0), sr = audio.sampleRate, hop = Math.floor(sr * step);
     const curve = [];
     for (let i = 0; i + hop <= data.length; i += hop) {
@@ -497,16 +585,46 @@ async function loudnessCurve(file, step = 0.5) {
   } catch { return null; }
 }
 
+// Scans frames for movement/scene changes: works for any video size without loading it into memory.
+async function motionCurve(url, duration, onStatus) {
+  const N = Math.min(240, Math.max(20, Math.floor(duration / 2)));
+  const step = duration / N;
+  const v = stagedVideo(url);
+  try {
+    await loaded(v);
+    const c = document.createElement("canvas");
+    c.width = 48; c.height = 27;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    const curve = [];
+    let prev = null;
+    for (let i = 0; i < N; i++) {
+      await seekTo(v, i * step + step / 2);
+      ctx.drawImage(v, 0, 0, 48, 27);
+      const d = ctx.getImageData(0, 0, 48, 27).data;
+      const g = new Float32Array(48 * 27);
+      for (let j = 0; j < g.length; j++) g[j] = d[j * 4] * 0.3 + d[j * 4 + 1] * 0.59 + d[j * 4 + 2] * 0.11;
+      let diff = 0;
+      if (prev) for (let j = 0; j < g.length; j++) diff += Math.abs(g[j] - prev[j]);
+      curve.push(diff / g.length);
+      prev = g;
+      if (i % 10 === 0) onStatus(`Scanning the video for action… ${Math.round((i / N) * 100)}%`);
+    }
+    if (curve.length > 1) curve[0] = curve[1];
+    return { curve, step };
+  } finally { v.dispose(); }
+}
+
 function pickMoments(curve, duration, len, count, minGap = len, step = 0.5) {
-  const n = Math.floor(len / step);
+  const n = Math.max(1, Math.floor(len / step));
   const cands = [];
   if (curve && curve.length > n) {
     const max = Math.max(...curve) || 1, norm = curve.map((x) => x / max);
     const mean = norm.reduce((a, b) => a + b, 0) / norm.length;
-    for (let s = 0; s + n <= norm.length; s += 2) {
+    const stride = Math.max(1, Math.round(1 / step)), head = Math.max(1, Math.floor(3 / step));
+    for (let s = 0; s + n <= norm.length; s += stride) {
       const win = norm.slice(s, s + n);
       const avg = win.reduce((a, b) => a + b, 0) / n;
-      const opening = win.slice(0, Math.floor(3 / step)).reduce((a, b) => a + b, 0) / Math.floor(3 / step);
+      const opening = win.slice(0, head).reduce((a, b) => a + b, 0) / Math.min(head, win.length);
       const peaks = win.filter((x) => x > mean * 1.8).length / n; // laughs, shouts, hype
       const silence = win.filter((x) => x < mean * 0.15).length / n; // dead air hurts retention
       cands.push({ start: s * step, score: avg + 0.6 * opening + 0.8 * peaks - 1.2 * silence });
@@ -529,9 +647,12 @@ function pickMoments(curve, duration, len, count, minGap = len, step = 0.5) {
 
 async function findMoments({ file, url, duration, len, count, notes, minGap = len, onStatus }) {
   onStatus("Listening for the best moments…");
-  const curve = await loudnessCurve(file);
-  if (!curve) onStatus("Video too big to analyse audio on this phone; spreading clips evenly instead.");
-  const pool = pickMoments(curve, duration, len, aiReady() ? Math.min(count * 2, 12) : count, minGap);
+  let curve = await loudnessCurve(file, duration), step = 0.5;
+  if (!curve) {
+    try { ({ curve, step } = await motionCurve(url, duration, onStatus)); }
+    catch { curve = null; onStatus("Couldn't scan this video; spreading clips evenly instead."); }
+  }
+  const pool = pickMoments(curve, duration, len, aiReady() ? Math.min(count * 2, 12) : count, minGap, step);
   onStatus("Grabbing frames…");
   for (const c of pool) c.frames = await grabFrames(url, [c.start + len * 0.1, c.start + len * 0.5, c.start + len * 0.9], 320);
   let clips = pool.slice(0, count);
@@ -562,13 +683,13 @@ async function findMoments({ file, url, duration, len, count, notes, minGap = le
   return clips;
 }
 
-function probeDuration(url) {
-  return new Promise((resolve, reject) => {
-    const v = document.createElement("video");
-    v.preload = "metadata"; v.muted = true; v.src = url;
-    v.onloadedmetadata = () => resolve(v.duration);
-    v.onerror = () => reject(new Error("Can't read this video. Try exporting it as MP4/MOV."));
-  });
+async function probeDuration(url) {
+  const v = stagedVideo(url, "metadata");
+  try {
+    await loaded(v, 1);
+    if (!(v.duration > 0) || !isFinite(v.duration)) throw new Error("Can't read this video's length. Try exporting it as MP4/MOV.");
+    return v.duration;
+  } finally { v.dispose(); }
 }
 
 $("shFindBtn").onclick = async () => {
@@ -596,7 +717,7 @@ function renderClipCards(box, clips, { url, renderable }) {
       <b>Short ${i + 1}</b> <span class="meta">${fmtTime(c.start)}–${fmtTime(c.end)}${c.why ? " · " + esc(c.why) : ""}</span><br>
       ${(c.frames || []).map((f) => `<img src="${f}" alt="">`).join("")}
       <input class="hook" placeholder="On-screen hook text" value="${esc(c.hook)}">
-      <input class="title" placeholder="Short title" value="${esc(c.title)}" maxlength="95">
+      <input class="title" placeholder="${renderable ? "Short title" : "Blank = full video title + (Part N)"}" value="${esc(c.title)}" maxlength="90">
       <div class="row">
         <button class="small prev">▶ Preview</button>
         ${renderable ? `<button class="small primary render">🎬 Render Short</button>` : ""}
@@ -625,37 +746,50 @@ function pickMime() {
   return opts.find((m) => window.MediaRecorder?.isTypeSupported?.(m)) || "";
 }
 
-// Must be called inside a tap: starts and immediately pauses the element so iOS lets it play with sound later.
+// Must be called inside a tap. One player is reused for every Short in a job (phones have few
+// video decoders). Its sound is routed only into the recording, never to the speaker.
 function makeRenderer(url) {
+  const actx = new (window.AudioContext || window.webkitAudioContext)();
+  actx.resume?.().catch?.(() => {});
   const v = document.createElement("video");
   v.playsInline = true; v.preload = "auto"; v.src = url;
+  $("stage").appendChild(v);
+  const src = actx.createMediaElementSource(v);
+  const dest = actx.createMediaStreamDestination();
+  src.connect(dest);
   v.play().then(() => v.pause()).catch(() => {});
-  return v;
+  let closed = false;
+  return {
+    v, actx, dest,
+    close() {
+      if (closed) return; closed = true;
+      v.pause(); v.removeAttribute("src"); v.load(); v.remove();
+      actx.close().catch(() => {});
+    },
+  };
 }
 
-async function renderClip(c, { el: v, actx, layout, onProgress = () => {} }) {
-  if (v.readyState < 1) await onceEvent(v, "loadedmetadata");
+async function renderClip(c, { r, layout, onProgress = () => {} }) {
+  const v = r.v;
+  await loaded(v, 1);
   v.pause();
   const W = 720, H = 1280;
   const canvas = document.createElement("canvas");
   canvas.width = W; canvas.height = H;
+  $("stage").appendChild(canvas);
   const ctx = canvas.getContext("2d");
-  const src = actx.createMediaElementSource(v);
-  const dest = actx.createMediaStreamDestination();
-  src.connect(dest);
   const stream = canvas.captureStream(30);
-  dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
+  r.dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
   const mime = pickMime();
   const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 6e6 } : undefined);
   const chunks = [];
   rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-  const done = new Promise((r) => (rec.onstop = r));
+  const done = new Promise((res) => (rec.onstop = res));
 
-  v.currentTime = c.start;
-  await onceEvent(v, "seeked");
+  await seekTo(v, c.start);
   const total = c.end - c.start;
   const draw = () => {
-    const vw = v.videoWidth, vh = v.videoHeight;
+    const vw = v.videoWidth || 16, vh = v.videoHeight || 9;
     ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
     if (layout === "crop") {
       const s = Math.max(W / vw, H / vh);
@@ -680,22 +814,38 @@ async function renderClip(c, { el: v, actx, layout, onProgress = () => {} }) {
       });
     }
     ctx.fillStyle = "rgba(255,255,255,.25)"; ctx.fillRect(0, H - 10, W, 10);
-    ctx.fillStyle = "#ff3b30"; ctx.fillRect(0, H - 10, W * Math.min(1, t / total), 10);
+    ctx.fillStyle = "#ff3b30"; ctx.fillRect(0, H - 10, W * Math.min(1, Math.max(0, t / total)), 10);
   };
 
-  draw();
-  rec.start(1000);
-  await v.play();
-  await new Promise((resolve) => {
-    const tick = () => {
-      draw();
-      onProgress(Math.min(100, ((v.currentTime - c.start) / total) * 100).toFixed(0));
-      if (v.currentTime >= c.end || v.ended) return resolve();
+  try {
+    await r.actx.resume?.();
+    draw();
+    rec.start(1000);
+    await v.play();
+    await new Promise((resolve, reject) => {
+      let lastT = v.currentTime, lastMove = performance.now(), retries = 0;
+      const tick = () => {
+        draw();
+        onProgress(Math.min(100, Math.max(0, ((v.currentTime - c.start) / total) * 100)).toFixed(0));
+        if (v.currentTime >= c.end || v.ended) return resolve();
+        const now = performance.now();
+        if (v.currentTime !== lastT) { lastT = v.currentTime; lastMove = now; retries = 0; }
+        else if (now - lastMove > 2500) {
+          // Paused by a call, Siri, the app going to the background, or a decoder hiccup: nudge it.
+          if (++retries > 4) return reject(new Error("Rendering got stuck (a call, or the app left the screen?). Keep the app open and try again."));
+          r.actx.resume?.(); v.play().catch(() => {}); lastMove = now;
+        }
+        requestAnimationFrame(tick);
+      };
       requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-  });
-  v.pause(); rec.stop(); await done;
+    });
+  } finally {
+    v.pause();
+    if (rec.state !== "inactive") rec.stop();
+    stream.getVideoTracks().forEach((t) => t.stop());
+    canvas.remove();
+  }
+  await done;
   const type = (mime || "video/mp4").split(";")[0];
   return { blob: new Blob(chunks, { type }), type, name: `short-${Math.round(c.start)}s.${type.includes("webm") ? "webm" : "mp4"}` };
 }
@@ -703,10 +853,9 @@ async function renderClip(c, { el: v, actx, layout, onProgress = () => {} }) {
 async function renderShort(c, resultEl, btn) {
   if (!window.MediaRecorder) return alert("This browser can't record video. Update iOS to 15 or newer.");
   btn.disabled = true;
-  const actx = new (window.AudioContext || window.webkitAudioContext)();
-  const v = makeRenderer(sh.url);
+  const r = makeRenderer(sh.url);
   try {
-    const out = await renderClip(c, { el: v, actx, layout: $("shLayout").value, onProgress: (p) => (btn.textContent = `Rendering ${p}%`) });
+    const out = await renderClip(c, { r, layout: $("shLayout").value, onProgress: (p) => (btn.textContent = `Rendering ${p}%`) });
     const url = URL.createObjectURL(out.blob);
     resultEl.innerHTML = `<video src="${url}" controls playsinline></video>
       <div class="row"><a download="${out.name}" href="${url}"><button class="small">💾 Save</button></a>
@@ -723,18 +872,21 @@ async function renderShort(c, resultEl, btn) {
     resultEl.innerHTML = `<p class="status err">${esc(e.message)}</p>`;
   } finally {
     btn.disabled = false; btn.textContent = "🎬 Render Short";
-    v.removeAttribute("src"); actx.close();
+    r.close();
   }
 }
 
 /* ---------------- AUTOPILOT: full video + Shorts from different parts ---------------- */
 // Rendered Shorts wait in IndexedDB until uploaded, so they survive an expired sign-in or a closed app.
+let dbPromise = null;
 function idb() {
-  return new Promise((res, rej) => {
+  dbPromise ||= new Promise((res, rej) => {
     const r = indexedDB.open("tubepilot", 1);
     r.onupgradeneeded = () => r.result.createObjectStore("queue", { keyPath: "id" });
-    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => { dbPromise = null; rej(r.error); };
   });
+  return dbPromise;
 }
 async function qOp(mode, fn) {
   const db = await idb();
@@ -789,19 +941,25 @@ $("auPrepBtn").onclick = async () => {
   const btn = $("auPrepBtn"); btn.disabled = true;
   const st = (m, k) => status("auStatus", m, k);
   try {
+    if (!channelName()) {
+      st("Checking which channel you're signed in to…");
+      await loadMyChannel();
+      if (!channelName()) throw new Error("Couldn't confirm your YouTube channel. Check your connection, or tap “Switch account / channel”.");
+    }
     if (!au.duration) au.duration = await probeDuration(au.url);
     const count = +$("auCount").value;
     let len = +$("auLen").value;
     if (au.duration < count * len) len = Math.floor(au.duration / count);
     if (len < 8) throw new Error(`This video is too short to cut ${count} different Shorts from.`);
     const notes = $("auNotes").value.trim();
+    if (!notes && !aiReady()) throw new Error("Describe the video in one line (box above) so I can write the titles.");
     st("Writing titles…");
     let r = null;
     if (aiReady()) {
       try { r = await aiOptimize({ notes: notes || "(no notes, judge from the frames)", url: au.url, duration: au.duration, isShort: false }); }
       catch (e) { st(`AI titles skipped: ${e.message}`, "err"); await sleep(1500); }
     }
-    r ||= freeOptimize(notes || "My new video");
+    r = normalizeOpt(r || freeOptimize(notes || "My new video"), notes);
     $("auTitle").value = r.titles[0].title;
     $("auDesc").value = r.description;
     $("auTags").value = r.tags.join(", ");
@@ -812,7 +970,6 @@ $("auPrepBtn").onclick = async () => {
       minGap: Math.max(len, au.duration / (count * 2)), // spread out across the video
       onStatus: st,
     });
-    au.clips.forEach((c, i) => { if (!c.title) c.title = `${r.titles[0].title.slice(0, 70)} (Part ${i + 1})`; });
     renderClipCards($("auShorts"), au.clips, { url: au.url, renderable: false });
     $("auReview").hidden = false;
     st(`Ready: the full video + ${au.clips.length} Shorts, each from a different part. Check the titles, then tap step 2.`, "ok");
@@ -827,17 +984,22 @@ $("auGoBtn").onclick = async () => {
   if (minutesLeft() < 10) return alert("Your Google sign-in has expired. Sign in again (top right), then pick the video again.");
   const title = $("auTitle").value.trim();
   if (!title) return alert("Add a title for the full video.");
-  // Inside the tap: unlock audio + one player per Short (iOS needs this for sound).
-  const actx = new (window.AudioContext || window.webkitAudioContext)();
-  const els = au.clips.map(() => makeRenderer(au.url));
+  if (queueBusy) return alert("An upload is already running. Wait for it to finish.");
+  // Inside the tap: unlock the player + audio (iOS needs this for sound).
+  const r = makeRenderer(au.url);
   const btn = $("auGoBtn"), prep = $("auPrepBtn");
   btn.disabled = true; prep.disabled = true;
+  autopilotRunning = true; refreshQueueBanner();
   const step = stepper($("auSteps"));
   const lock = await keepAwake();
   const runId = Date.now();
-  const privacy = $("auPrivacy").value, daily = $("auRelease").value === "daily";
+  const fileKey = `${au.file.name}|${au.file.size}|${au.file.lastModified}`;
+  const privacy = $("auPrivacy").value;
+  const daily = $("auRelease").value === "daily" && privacy === "public"; // scheduling would make private/unlisted Shorts public
   const categoryId = $("auCategory").value;
   try {
+    // Saved Shorts from an earlier attempt with this same video are replaced, never uploaded twice.
+    for (const it of await qAll()) if (it.fileKey === fileKey) await qDel(it.id);
     step(`Uploading to channel: ${channelName() || "your channel"}`).done();
     const s1 = step("Removing metadata from full video");
     const clean = await stripMetadata(au.file);
@@ -856,19 +1018,19 @@ $("auGoBtn").onclick = async () => {
       const c = au.clips[i];
       const s = step(`Rendering Short ${i + 1} (${fmtTime(c.start)}–${fmtTime(c.end)})`);
       try {
-        const out = await renderClip(c, { el: els[i], actx, layout: $("auLayout").value, onProgress: (p) => s.update(`${p}%`) });
+        const out = await renderClip(c, { r, layout: $("auLayout").value, onProgress: (p) => s.update(`${p}%`) });
         const cleanS = await stripMetadata(new File([out.blob], out.name, { type: out.type }));
-        const shortTitle = (c.title || title).slice(0, 90);
+        const shortTitle = (c.title.trim() || `${title.slice(0, 70)} (Part ${i + 1})`).slice(0, 90);
         await qPut({
-          id: `${runId}-${i}`, runId, order: i, blob: cleanS.file, name: out.name, type: out.type,
+          id: `${runId}-${i}`, runId, fileKey, order: i, blob: cleanS.file, name: out.name, type: out.type,
           title: /#shorts/i.test(shortTitle) ? shortTitle : `${shortTitle} #Shorts`,
           hook: c.hook || "", tags: fullMeta.snippet.tags, categoryId, privacy,
           publishAt: daily ? new Date(Date.now() + (i + 1) * 864e5).toISOString() : null,
         });
         s.done("(saved, waiting to upload)");
       } catch (e) { s.fail(e.message); }
-      finally { els[i].removeAttribute("src"); }
     }
+    r.close();
 
     try {
       const full = await fullP;
@@ -876,29 +1038,37 @@ $("auGoBtn").onclick = async () => {
       s2.done(ytLink(full.id));
     } catch (e) {
       s2.fail(e.message);
-      step("Shorts are saved on this phone. Tap “Upload waiting Shorts” to send them anyway, or fix the problem and run again").fail("full video not uploaded");
+      step("Shorts are saved on this phone. Tap “Upload waiting Shorts” to send them without a link, or tap step 2 again to retry everything (they won't be duplicated)").fail("full video not uploaded");
       return;
     }
-    await uploadQueuedShorts(step);
+    await uploadQueuedShorts(step, runId);
     step("All done. If videos show “Private (locked)”, see README → API audit").done();
   } catch (e) {
     step("Stopped").fail(e.message);
   } finally {
-    lock?.release?.(); actx.close();
+    lock?.release?.(); r.close();
+    autopilotRunning = false;
     btn.disabled = false; prep.disabled = false;
     refreshQueueBanner();
   }
 };
 
-async function uploadQueuedShorts(step) {
-  const items = (await qAll()).sort((a, b) => a.runId - b.runId || a.order - b.order);
+let queueBusy = false, autopilotRunning = false;
+
+async function uploadQueuedShorts(step, runId = null) {
+  if (queueBusy) { step("Another upload is already running").fail("wait for it to finish"); return; }
+  queueBusy = true;
+  try {
+  const items = (await qAll())
+    .filter((it) => runId == null || it.runId === runId)
+    .sort((a, b) => a.runId - b.runId || a.order - b.order);
   for (const it of items) {
     const s = step(`Uploading Short: ${it.title}`);
     try {
       await getToken(2);
       const fullId = localStorage.getItem(`tp.full.${it.runId}`);
       const description = [it.hook, fullId && `Full video 👉 https://youtu.be/${fullId}`, "#Shorts"].filter(Boolean).join("\n\n");
-      const later = it.publishAt && new Date(it.publishAt) - Date.now() > 15 * 60000;
+      const later = it.privacy === "public" && it.publishAt && new Date(it.publishAt) - Date.now() > 15 * 60000;
       const status = later
         ? { privacyStatus: "private", publishAt: it.publishAt, selfDeclaredMadeForKids: false }
         : { privacyStatus: it.privacy, selfDeclaredMadeForKids: false };
@@ -908,6 +1078,7 @@ async function uploadQueuedShorts(step) {
       s.done(ytLink(v.id) + (later ? ` · goes live ${new Date(it.publishAt).toLocaleDateString()}` : ""));
     } catch (e) { s.fail(`${e.message} (kept on this phone; tap “Upload waiting Shorts” to retry)`); }
   }
+  } finally { queueBusy = false; }
   refreshQueueBanner();
 }
 
@@ -915,13 +1086,14 @@ async function refreshQueueBanner() {
   let n = 0;
   try { n = (await qAll()).length; } catch {}
   const b = $("auQueue");
-  b.hidden = !n;
-  if (!n) return;
+  b.hidden = !n || autopilotRunning;
+  if (b.hidden) return;
   b.innerHTML = `📦 <b>${n} Short${n > 1 ? "s" : ""} waiting to upload</b> (saved on this phone)<br>
     <button class="small primary" id="auQueueGo">Upload waiting Shorts</button>
     <button class="small" id="auQueueClear">Delete them</button>`;
   $("auQueueGo").onclick = async () => {
     if (minutesLeft() < 2) return signIn();
+    if (queueBusy || autopilotRunning) return alert("An upload is already running. Wait for it to finish.");
     $("auQueueGo").disabled = true;
     const lock = await keepAwake();
     try { await uploadQueuedShorts(stepper($("auSteps"))); } finally { lock?.release?.(); }
