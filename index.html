@@ -251,6 +251,19 @@
       <div id="chVideos"></div>
     </div>
     <div class="card">
+      <h2>🏷 Clean up titles</h2>
+      <p class="hint">Takes artist names out of your video titles and descriptions and keeps just the song name, e.g. “M Huncho – Midnight In Mayfair” → “Midnight In Mayfair”, “Out Of Reach ft. Don Toliver” → “Out Of Reach”. You check and can edit every new title; nothing changes until you tap Rename.</p>
+      <button id="rnLoadBtn" class="primary">Find titles to clean</button>
+      <div id="rnTools" hidden>
+        <button id="rnAIBtn">✨ Let AI clean them instead</button>
+        <label class="check"><input type="checkbox" id="rnBrand" checked> Add “ | your channel name” to the end of each title</label>
+        <div class="row"><button id="rnAllBtn">Tick all</button><button id="rnNoneBtn">Untick all</button></div>
+      </div>
+      <div id="rnList"></div>
+      <button id="rnGoBtn" class="primary big" hidden>Rename ticked videos</button>
+      <p id="rnStatus" class="status"></p>
+    </div>
+    <div class="card">
       <h2>Growth plan</h2>
       <div class="row">
         <button id="chPlanBtn">✨ AI growth plan</button>

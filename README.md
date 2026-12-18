@@ -88,3 +88,6 @@ No app can guarantee subscribers. TubePilot handles the things that move the num
 
 ## Privacy
 Every video has its location, device and date metadata removed before upload. Your Client ID, Claude key and Google sign-in are stored only on your phone, in the browser's local storage. Video files go straight from your phone to YouTube. AI features send your notes and a few low-resolution frames to Anthropic.
+
+### Clean up titles (Channel tab)
+**🏷 Clean up titles** loads every video on your channel and removes artist names and feature credits from titles and descriptions ("M Huncho – Midnight In Mayfair" → "Midnight In Mayfair"), optionally adding " | your channel name". You check and can edit each one; only ticked videos are renamed, and tags and settings stay the same. It needs the "manage your YouTube videos" permission, so the app asks you to sign in once more the first time. Each rename uses 50 of YouTube's 10,000 free daily API units.

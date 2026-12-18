@@ -82,3 +82,7 @@ label.check.auto { margin-top: 14px; font-weight: 600; }
 details.mp3auto { margin: 12px 0; border: 1px solid #2a2a33; border-radius: 12px; padding: 10px 12px; }
 details.mp3auto summary { cursor: pointer; font-weight: 600; }
 details.mp3auto[open] summary { margin-bottom: 8px; }
+
+.rnrow { border-top: 1px solid #2a2a33; padding: 8px 0; }
+.rnrow s { color: #8a8a96; font-size: 13px; }
+.rnrow input:not([type]) { width: 100%; margin-top: 4px; }

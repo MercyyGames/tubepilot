@@ -120,7 +120,7 @@ const int = { type: "integer" };
 // Redirect sign-in (no popup), so it also works when the app runs from the iPhone Home Screen.
 const SCOPES = [
   "https://www.googleapis.com/auth/youtube.upload",
-  "https://www.googleapis.com/auth/youtube.readonly",
+  "https://www.googleapis.com/auth/youtube", // read + edit titles (Clean up titles); includes read-only access
   "https://www.googleapis.com/auth/yt-analytics.readonly",
 ].join(" ");
 let auth = JSON.parse(localStorage.getItem("tp.auth") || "null");
@@ -147,7 +147,7 @@ function handleOAuthRedirect() {
   if (h.get("state") !== localStorage.getItem("tp.oauthState")) { alert("Sign-in check failed. Please sign in again."); return false; }
   localStorage.removeItem("tp.oauthState");
   if (!(h.get("scope") || "").includes("youtube.upload")) alert("You didn't allow uploading. Sign in again and tick every box Google shows.");
-  auth = { token: h.get("access_token"), expiry: Date.now() + (+h.get("expires_in") || 3600) * 1000 };
+  auth = { scope: h.get("scope") || "", token: h.get("access_token"), expiry: Date.now() + (+h.get("expires_in") || 3600) * 1000 };
   localStorage.setItem("tp.auth", JSON.stringify(auth));
   localStorage.removeItem("tp.channel"); // may be a different account now
   return true;
@@ -1478,6 +1478,170 @@ $("coRunBtn").onclick = async () => {
 const ch = { summary: "" };
 const isoDur = (d) => { const m = d.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/) || []; return (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0); };
 const ymd = (d) => d.toISOString().slice(0, 10);
+
+/* ---------------- CLEAN UP TITLES: remove artist names, keep the song name ---------------- */
+const NOT_ARTIST = /^(part|pt\.?|remix|version|live|sped|slowed|instrumental|official|lyrics?|visuali[sz]er|music video|audio|extended|acoustic)\b/i;
+function stripArtists(title) {
+  let t = String(title);
+  // "Artist – Song" / "Artist x Artist - Song" / "Drake Ft M Huncho - Song": keep the part after the first dash,
+  // unless that part is clearly not a song name ("Song - Part 2", "Song - Remix").
+  const m = t.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+  if (m && !NOT_ARTIST.test(m[2].trim())) t = m[2];
+  t = t.replace(/\s*[(\[]\s*(?:ft|feat|featuring)\b\.?[^)\]]*[)\]]/gi, ""); // (ft. X) [feat. X]
+  t = t.replace(/\s+(?:ft|feat|featuring)\b\.?\s+[^(\[|#]*?(?=\s*[(\[|#]|$)/gi, ""); // ft. X & Y (to the end or a bracket)
+  t = t.replace(/[<>]/g, "").replace(/\s{2,}/g, " ").replace(/^[\s\-–—|:]+|[\s\-–—|:]+$/g, "").trim();
+  return t || String(title).trim();
+}
+
+// Artist names a title credits: the part before "Artist – Song" plus any "ft. X & Y".
+function artistsIn(title) {
+  const names = [];
+  const split = (str) => str.split(/\s+(?:x|&|and|ft|feat|featuring|with)\.?\s+|\s*,\s*|\s+&\s+/i);
+  const m = String(title).match(/^(.+?)\s+[-–—]\s+(.+)$/);
+  if (m && !NOT_ARTIST.test(m[2].trim())) names.push(...split(m[1]));
+  for (const f of String(title).matchAll(/\b(?:ft|feat|featuring)\b\.?\s+([^()\[\]|#–—]+?)(?=\s*[()\[\]|#–—]|\s+-\s|$)/gi)) names.push(...split(f[1]));
+  return names.map((n) => n.replace(/^(?:ft|feat|featuring)\b\.?\s*/i, "").trim()).filter((n) => n.length >= 3 && n.length <= 40);
+}
+const reEsc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Removes artist names from a description, keeping everything else (links, "Subscribe", hashtags for the song).
+function cleanDescription(desc, oldTitle, newTitle, names) {
+  let d = String(desc || "");
+  if (oldTitle && oldTitle !== newTitle) d = d.split(oldTitle).join(newTitle);
+  const sorted = [...new Set(names)].sort((a, b) => b.length - a.length);
+  for (const n of sorted) {
+    const name = reEsc(n).replace(/\\? /g, "\\s*");
+    d = d.replace(new RegExp(`#${name}\\b`, "gi"), "");
+    d = d.replace(new RegExp(`[(\\[]\\s*(?:ft|feat|featuring)\\b\\.?\\s*${name}\\s*[)\\]]`, "gi"), "");
+    d = d.replace(new RegExp(`(?:\\s*(?:ft|feat|featuring)\\b\\.?|\\s+x|\\s*&|\\s*,)?\\s*\\b${name}\\b(?:'s)?(?:\\s*[-–—:]\\s*)?`, "gi"), " ");
+  }
+  return d.split("\n").map((l) => l
+      .replace(/[(\[]\s*(?:ft|feat|featuring)?\.?\s*[)\]]/gi, "")
+      .replace(/\s+(?:ft|feat|featuring)\.?\s*(?=$|[)\]|])/gi, "")
+      .replace(/^\s*(?:[-–—:|,&]\s*|(?:x|ft|feat|and|with)\.?\s+)+/i, "")
+      .replace(/\s+([,.!?)])/g, "$1")
+      .replace(/[ \t]{2,}/g, " ").trim())
+    .filter((l, i, a) => !(l === "" && a[i - 1] === ""))
+    .filter((l) => !/^[\s\-–—:|,&x.]+$/i.test(l) || l === "")
+    .join("\n").trim();
+}
+
+const rn = { rows: [] }; // {id, snippet, old, title, oldDesc, desc, tick}
+const hasEditScope = () => (auth?.scope || "").split(" ").includes("https://www.googleapis.com/auth/youtube");
+
+function rnRender() {
+  const changed = rn.rows.filter((r) => r.title !== r.old || r.desc !== r.oldDesc);
+  $("rnTools").hidden = !rn.rows.length;
+  $("rnGoBtn").hidden = !changed.length;
+  $("rnList").innerHTML = changed.length
+    ? `<p class="hint">${changed.length} of ${rn.rows.length} videos have an artist name to remove (title or description). Edit any title below, untick ones to leave alone.</p>` +
+      changed.map((r) => `<div class="rnrow"><label class="check"><input type="checkbox" data-id="${r.id}" ${r.tick ? "checked" : ""}> <s>${esc(r.old)}</s></label><input data-id="${r.id}" maxlength="100" value="${esc(r.title)}">${r.desc !== r.oldDesc ? `<details><summary>Description: artist names removed (tap to check)</summary><textarea data-id="${r.id}" rows="5">${esc(r.desc)}</textarea></details>` : ""}</div>`).join("")
+    : rn.rows.length ? `<p class="hint">All ${rn.rows.length} titles look clean already ✓</p>` : "";
+  $("rnList").querySelectorAll("input[type=checkbox]").forEach((c) => (c.onchange = () => (rn.rows.find((r) => r.id === c.dataset.id).tick = c.checked)));
+  $("rnList").querySelectorAll("input:not([type])").forEach((i) => (i.oninput = () => (rn.rows.find((r) => r.id === i.dataset.id).title = i.value)));
+  $("rnList").querySelectorAll("textarea").forEach((i) => (i.oninput = () => (rn.rows.find((r) => r.id === i.dataset.id).desc = i.value)));
+}
+
+$("rnLoadBtn").onclick = async () => {
+  if (!hasEditScope()) {
+    if (confirm("Renaming needs one more permission: “manage your YouTube videos”. Sign in again now and allow it (tick every box Google shows)?")) signIn(true);
+    return;
+  }
+  const btn = $("rnLoadBtn"); btn.disabled = true;
+  try {
+    status("rnStatus", "Loading your videos…");
+    const c = (await gapi("https://www.googleapis.com/youtube/v3/channels?part=contentDetails&mine=true")).items?.[0];
+    if (!c) throw new Error("No YouTube channel on this Google account.");
+    const ids = [];
+    let page = "";
+    do {
+      const pl = await gapi(`https://www.googleapis.com/youtube/v3/playlistItems?part=contentDetails&maxResults=50&playlistId=${c.contentDetails.relatedPlaylists.uploads}${page ? `&pageToken=${page}` : ""}`);
+      ids.push(...(pl.items || []).map((i) => i.contentDetails.videoId));
+      page = pl.nextPageToken;
+    } while (page && ids.length < 1000);
+    rn.rows = [];
+    for (let i = 0; i < ids.length; i += 50) {
+      const v = await gapi(`https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${ids.slice(i, i + 50).join(",")}`);
+      for (const it of v.items || []) rn.rows.push({ id: it.id, snippet: it.snippet, old: it.snippet.title, title: stripArtists(it.snippet.title), oldDesc: it.snippet.description || "", tick: true });
+    }
+    // Names credited anywhere on the channel are removed from every description.
+    const names = rn.rows.flatMap((r) => artistsIn(r.old));
+    rn.rows.forEach((r) => (r.desc = cleanDescription(r.oldDesc, r.old, r.title, names)));
+    status("rnStatus", "");
+    rnRender();
+  } catch (e) { status("rnStatus", e.message, "err"); }
+  finally { btn.disabled = false; }
+};
+
+$("rnAllBtn").onclick = () => { rn.rows.forEach((r) => (r.tick = true)); rnRender(); };
+$("rnNoneBtn").onclick = () => { rn.rows.forEach((r) => (r.tick = false)); rnRender(); };
+
+$("rnAIBtn").onclick = async () => {
+  if (!aiReady()) return alert("Add your Claude API key in Settings to use AI. The free cleaner above already works without it.");
+  const btn = $("rnAIBtn"); btn.disabled = true;
+  try {
+    status("rnStatus", "AI is cleaning the titles…");
+    const all = { titles: [], descriptions: [] };
+    for (let i = 0; i < rn.rows.length; i += 10) {
+    const batch = rn.rows.slice(i, i + 10);
+    status("rnStatus", `AI is cleaning titles and descriptions… ${Math.min(i + 10, rn.rows.length)} / ${rn.rows.length}`);
+    const out = await ai({
+      system: "You clean YouTube music video titles and descriptions. Remove every artist / performer name and feature credit (e.g. 'M Huncho – ', 'Drake Ft M Huncho - ', 'ft. Don Toliver', '(feat. X)', 'X x Y – '), keeping only the song name plus any version tag such as (Music Video), (Remix), Part 2, #Shorts. Never add artist names, never invent words. If a title has no artist name, return it unchanged. For each description, remove every artist / performer name, feature credit and artist hashtag (also names of artists credited in any of the titles), and change nothing else: keep every other line, link, emoji and word exactly as written. Return exactly one title and one description per input video, in the same order.",
+      content: [{ type: "text", text: JSON.stringify({ artistsOnThisChannel: [...new Set(rn.rows.flatMap((r) => artistsIn(r.old)))], videos: batch.map((r) => ({ title: r.old, description: r.oldDesc })) }) }],
+      schema: { type: "object", properties: { titles: arr(str), descriptions: arr(str) }, required: ["titles", "descriptions"], additionalProperties: false },
+      effort: "low",
+    });
+    if (!Array.isArray(out.titles) || out.titles.length !== batch.length || !Array.isArray(out.descriptions) || out.descriptions.length !== batch.length)
+      throw new Error("AI returned the wrong number of titles. The free cleaner's results are kept.");
+    all.titles.push(...out.titles); all.descriptions.push(...out.descriptions);
+    }
+    rn.rows.forEach((r, i) => {
+      const t = String(all.titles[i] || "").replace(/[<>]/g, "").trim().slice(0, 100);
+      if (t) r.title = t;
+      r.desc = String(all.descriptions[i] ?? r.desc).replace(/[<>]/g, "");
+      r.tick = true;
+    });
+    status("rnStatus", "AI titles ready ✓ Check them below.", "ok");
+    rnRender();
+  } catch (e) { status("rnStatus", e.message, "err"); }
+  finally { btn.disabled = false; }
+};
+
+$("rnGoBtn").onclick = async () => {
+  const todo = rn.rows.filter((r) => r.tick && r.title.trim() && (r.title !== r.old || r.desc !== r.oldDesc));
+  if (!todo.length) return alert("Nothing ticked to rename.");
+  if (!hasEditScope()) { if (confirm("Sign in again and allow “manage your YouTube videos”?")) signIn(true); return; }
+  const brand = $("rnBrand").checked ? channelName() : null;
+  if (!confirm(`Rename ${todo.length} video${todo.length > 1 ? "s" : ""} on ${channelName() || "your channel"}? Titles and descriptions change as shown; tags and everything else stay the same.`)) return;
+  const btn = $("rnGoBtn"); btn.disabled = true;
+  let ok = 0;
+  const fails = [];
+  try {
+    for (const [i, r] of todo.entries()) {
+      let title = r.title.replace(/[<>]/g, "").trim();
+      if (brand && title !== r.old && !title.includes(brand)) title = `${title.slice(0, 97 - brand.length)} | ${brand}`;
+      title = title.slice(0, 100);
+      status("rnStatus", `Renaming ${i + 1} of ${todo.length}: ${title}`);
+      try {
+        await getToken(2);
+        // Snippet updates replace the whole snippet, so everything else is sent back unchanged.
+        const sn = r.snippet;
+        const snippet = { title, description: r.desc.replace(/[<>]/g, "").slice(0, 4900), categoryId: sn.categoryId, ...(sn.tags ? { tags: sn.tags } : {}), ...(sn.defaultLanguage ? { defaultLanguage: sn.defaultLanguage } : {}) };
+        const res = await gapi("https://www.googleapis.com/youtube/v3/videos?part=snippet", {
+          method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: r.id, snippet }),
+        });
+        r.old = r.title = res?.snippet?.title || title; r.oldDesc = r.desc = res?.snippet?.description ?? snippet.description; r.snippet = res?.snippet || { ...sn, ...snippet };
+        ok++;
+      } catch (e) {
+        fails.push(`${r.old}: ${e.message}`);
+        if (/quota/i.test(e.message)) { fails.push("YouTube's daily limit reached. Tap Rename again tomorrow for the rest."); break; }
+        if (/sign in/i.test(e.message)) break;
+      }
+    }
+  } finally { btn.disabled = false; }
+  rnRender();
+  status("rnStatus", `Renamed ${ok} of ${todo.length} ✓${fails.length ? `\nNot renamed:\n${fails.join("\n")}` : ""}`, fails.length ? "err" : "ok");
+};
 
 $("chLoadBtn").onclick = async () => {
   const btn = $("chLoadBtn"); btn.disabled = true; btn.textContent = "Loading…";
