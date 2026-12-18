@@ -441,6 +441,8 @@ async function makeAudioVideo({ image, shape, r, onProgress = () => {} }) {
   return { file: new File(chunks, `video.${type.includes("webm") ? "webm" : "mp4"}`, { type, lastModified: Date.now() }), duration: dur };
 }
 
+// Description for anything made from a song: "Subscribe" then the track name.
+const songDescription = (track) => `Subscribe\n${String(track).replace(/[<>]/g, "").trim()}`;
 const audioTitle = (f) => f.name.replace(/\.[^.]+$/, "").replace(/_+/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
 
 $("mvGo").onclick = async () => {
@@ -475,6 +477,7 @@ $("mvGo").onclick = async () => {
     const clean = await stripMetadata(made.file);
     setUploadFile(clean.file);
     $("upTitle").value = $("mvTitle").value.trim().slice(0, 100) || audioTitle(mv.audio); renderTitleScore();
+    $("upDesc").value = songDescription($("upTitle").value);
     $("upCategory").value = "10";
     if (shape === "tall" && dur <= 180) $("upShort").checked = true;
     bar.firstElementChild.style.width = "100%";
@@ -1113,7 +1116,7 @@ $("auFile").onchange = async (e) => {
   const f = e.target.files[0];
   e.target.value = ""; // lets you pick the same video again later
   if (!f) return;
-  au.file = f; au.loudFile = null;
+  au.file = f; au.loudFile = null; au.songDesc = null;
   if (au.url) URL.revokeObjectURL(au.url);
   au.url = URL.createObjectURL(f);
   $("auReview").hidden = true; au.clips = [];
@@ -1161,14 +1164,17 @@ $("amGo").onclick = async () => {
       image: am.image, shape: $("amShape").value, r,
       onProgress: (t, d) => status("auStatus", `Making the full video from your audio… ${fmtTime(t)} / ${fmtTime(d)}\nIt takes as long as the audio. Keep the app open and the screen on.`),
     });
-    au.file = made.file; au.loudFile = am.audio; au.duration = made.duration;
+    au.file = made.file; au.loudFile = am.audio; au.songDesc = null; au.duration = made.duration;
     if (au.url) URL.revokeObjectURL(au.url);
     au.url = URL.createObjectURL(made.file);
     $("auInfo").textContent = `Made from ${am.audio.name} · ${fmtTime(made.duration)}`;
     $("auCategory").value = "10";
     if (!(await prepare())) return;
     // Song titles: without AI, use the user's own line (e.g. the song name) rather than vlog-style templates.
-    if (!aiReady()) $("auTitle").value = ($("auNotes").value.trim() || audioTitle(am.audio)).replace(/[<>]/g, "").slice(0, 100);
+    const track = ($("auNotes").value.trim() || audioTitle(am.audio)).replace(/[<>]/g, "").slice(0, 100);
+    if (!aiReady()) $("auTitle").value = track;
+    au.songDesc = songDescription(track);
+    $("auDesc").value = au.songDesc;
     if (!$("auAuto").checked) return; // review first; "Render & upload everything" makes a new player
     r.setSource(au.url);
     handedOff = true;
@@ -1282,7 +1288,7 @@ async function runAutopilot(r) {
         await qPut({
           id: `${runId}-${i}`, runId, fileKey, order: i, blob: cleanS.file, name: out.name, type: out.type,
           title: /#shorts/i.test(shortTitle) ? shortTitle : `${shortTitle} #Shorts`,
-          hook: c.hook || "", tags: fullMeta.snippet.tags, categoryId, privacy,
+          hook: c.hook || "", songDesc: au.songDesc || null, tags: fullMeta.snippet.tags, categoryId, privacy,
           publishAt: daily ? new Date(Date.now() + (i + 1) * 864e5).toISOString() : null,
         });
         s.done("(saved, waiting to upload)");
@@ -1326,7 +1332,7 @@ async function uploadQueuedShorts(step, runId = null) {
     try {
       await getToken(2);
       const fullId = localStorage.getItem(`tp.full.${it.runId}`);
-      const description = [it.hook, fullId && `Full video 👉 https://youtu.be/${fullId}`, "#Shorts"].filter(Boolean).join("\n\n");
+      const description = [it.songDesc || it.hook, fullId && `Full video 👉 https://youtu.be/${fullId}`, "#Shorts"].filter(Boolean).join("\n\n");
       const later = it.privacy === "public" && it.publishAt && new Date(it.publishAt) - Date.now() > 15 * 60000;
       const status = later
         ? { privacyStatus: "private", publishAt: it.publishAt, selfDeclaredMadeForKids: false }
