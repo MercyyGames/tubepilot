@@ -1550,20 +1550,7 @@ $("rnLoadBtn").onclick = async () => {
   const btn = $("rnLoadBtn"); btn.disabled = true;
   try {
     status("rnStatus", "Loading your videos…");
-    const c = (await gapi("https://www.googleapis.com/youtube/v3/channels?part=contentDetails&mine=true")).items?.[0];
-    if (!c) throw new Error("No YouTube channel on this Google account.");
-    const ids = [];
-    let page = "";
-    do {
-      const pl = await gapi(`https://www.googleapis.com/youtube/v3/playlistItems?part=contentDetails&maxResults=50&playlistId=${c.contentDetails.relatedPlaylists.uploads}${page ? `&pageToken=${page}` : ""}`);
-      ids.push(...(pl.items || []).map((i) => i.contentDetails.videoId));
-      page = pl.nextPageToken;
-    } while (page && ids.length < 1000);
-    rn.rows = [];
-    for (let i = 0; i < ids.length; i += 50) {
-      const v = await gapi(`https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${ids.slice(i, i + 50).join(",")}`);
-      for (const it of v.items || []) rn.rows.push({ id: it.id, snippet: it.snippet, old: it.snippet.title, title: stripArtists(it.snippet.title), oldDesc: it.snippet.description || "", tick: true });
-    }
+    rn.rows = (await loadAllVideos()).map((it) => ({ id: it.id, snippet: it.snippet, old: it.snippet.title, title: stripArtists(it.snippet.title), oldDesc: it.snippet.description || "", tick: true }));
     // Names credited anywhere on the channel are removed from every description.
     const names = rn.rows.flatMap((r) => artistsIn(r.old));
     rn.rows.forEach((r) => (r.desc = cleanDescription(r.oldDesc, r.old, r.title, names)));
@@ -1571,6 +1558,243 @@ $("rnLoadBtn").onclick = async () => {
     rnRender();
   } catch (e) { status("rnStatus", e.message, "err"); }
   finally { btn.disabled = false; }
+};
+
+// Every video on the channel (newest first), with its snippet.
+async function loadAllVideos() {
+  const c = (await gapi("https://www.googleapis.com/youtube/v3/channels?part=contentDetails&mine=true")).items?.[0];
+  if (!c) throw new Error("No YouTube channel on this Google account.");
+  const ids = [];
+  let page = "";
+  do {
+    const pl = await gapi(`https://www.googleapis.com/youtube/v3/playlistItems?part=contentDetails&maxResults=50&playlistId=${c.contentDetails.relatedPlaylists.uploads}${page ? `&pageToken=${page}` : ""}`);
+    ids.push(...(pl.items || []).map((i) => i.contentDetails.videoId));
+    page = pl.nextPageToken;
+  } while (page && ids.length < 1000);
+  const out = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    const v = await gapi(`https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${ids.slice(i, i + 50).join(",")}`);
+    out.push(...(v.items || []));
+  }
+  return out;
+}
+
+/* ---------------- NEW THUMBNAILS: artwork drawn by the app (or your pictures) + song title + brand ---------------- */
+const TH_STYLES = ["night", "gold", "neon", "smoke"];
+const TH_ACCENT = { night: "#ffb347", gold: "#f5c542", neon: "#ff3df2", smoke: "#9fd3ff" };
+function rng(seedStr) {
+  let h = 1779033703 ^ seedStr.length;
+  for (const ch of seedStr) { h = Math.imul(h ^ ch.charCodeAt(0), 3432918353); h = (h << 13) | (h >>> 19); }
+  return () => { h = Math.imul(h ^ (h >>> 16), 2246822507); h = Math.imul(h ^ (h >>> 13), 3266489909); return ((h ^= h >>> 16) >>> 0) / 4294967296; };
+}
+function hexA(hex, a) {
+  const n = parseInt(hex.replace("#", "").padEnd(6, "0").slice(0, 6), 16) || 0xffffff;
+  return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`;
+}
+function drawBackground(ctx, W, H, style, accent, R) {
+  if (style === "night") {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, "#05060f"); g.addColorStop(0.55, "#16123a"); g.addColorStop(1, hexA(accent, 0.55));
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    const m = ctx.createRadialGradient(W * (0.15 + R() * 0.7), H * 0.22, 5, W * 0.5, H * 0.22, W * 0.5);
+    m.addColorStop(0, hexA(accent, 0.35)); m.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = m; ctx.fillRect(0, 0, W, H);
+    for (let i = 0; i < 40; i++) { ctx.fillStyle = `rgba(255,255,255,${0.2 + R() * 0.6})`; ctx.fillRect(R() * W, R() * H * 0.45, 2, 2); }
+    for (let layer = 0; layer < 2; layer++) {
+      let x = -20;
+      while (x < W) {
+        const bw = 40 + R() * 90, bh = H * (layer ? 0.25 + R() * 0.35 : 0.15 + R() * 0.25);
+        ctx.fillStyle = layer ? "#07070f" : "#12102a";
+        ctx.fillRect(x, H - bh, bw, bh);
+        if (layer) for (let wy = H - bh + 10; wy < H - 8; wy += 14) for (let wx = x + 6; wx < x + bw - 8; wx += 12)
+          if (R() < 0.3) { ctx.fillStyle = hexA(R() < 0.8 ? "#ffd27a" : accent, 0.55 + R() * 0.4); ctx.fillRect(wx, wy, 5, 7); }
+        x += bw + R() * 8;
+      }
+    }
+    ctx.globalCompositeOperation = "lighter";
+    for (let i = 0; i < 18; i++) {
+      const x = R() * W, y = H * (0.55 + R() * 0.45), r = 8 + R() * 30;
+      const b = ctx.createRadialGradient(x, y, 0, x, y, r);
+      b.addColorStop(0, hexA(R() < 0.5 ? accent : "#ffcf8a", 0.35)); b.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = b; ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    ctx.globalCompositeOperation = "source-over";
+  } else if (style === "gold") {
+    const g = ctx.createRadialGradient(W * 0.5, H * 0.45, 30, W * 0.5, H * 0.5, W * 0.75);
+    g.addColorStop(0, "#2a2112"); g.addColorStop(1, "#050403");
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    for (let i = 0; i < 7; i++) {
+      const y = R() * H, lg = ctx.createLinearGradient(0, y - 200, W, y + 200);
+      lg.addColorStop(0, "rgba(0,0,0,0)"); lg.addColorStop(0.5, hexA(accent, 0.12 + R() * 0.18)); lg.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.save(); ctx.translate(W / 2, H / 2); ctx.rotate(-0.5 + R() * 0.3); ctx.translate(-W / 2, -H / 2);
+      ctx.fillStyle = lg; ctx.fillRect(-W, y - 30 - R() * 60, W * 3, 20 + R() * 90); ctx.restore();
+    }
+    for (let i = 0; i < 120; i++) { ctx.fillStyle = hexA(accent, R() * 0.8); const r = R() * 2.5; ctx.beginPath(); ctx.arc(R() * W, R() * H, r, 0, 7); ctx.fill(); }
+  } else if (style === "neon") {
+    ctx.fillStyle = "#07020f"; ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = hexA("#7a3cff", 0.35); ctx.lineWidth = 2;
+    for (let i = -12; i <= 12; i++) { ctx.beginPath(); ctx.moveTo(W / 2 + i * 30, H * 0.62); ctx.lineTo(W / 2 + i * 160, H); ctx.stroke(); }
+    for (let k = 0; k < 7; k++) { const y = H * 0.62 + Math.pow(k / 6, 2) * H * 0.38; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+    const sx = W * (0.3 + R() * 0.4), sy = H * 0.48, sr = 150 + R() * 60;
+    const sun = ctx.createLinearGradient(0, sy - sr, 0, sy + sr);
+    sun.addColorStop(0, accent); sun.addColorStop(1, "#ff8a00");
+    ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H * 0.62); ctx.clip();
+    ctx.shadowColor = accent; ctx.shadowBlur = 60; ctx.fillStyle = sun; ctx.beginPath(); ctx.arc(sx, sy, sr, 0, 7); ctx.fill(); ctx.restore();
+    ctx.shadowBlur = 0;
+  } else {
+    ctx.fillStyle = "#06070a"; ctx.fillRect(0, 0, W, H);
+    for (let i = 0; i < 26; i++) {
+      const x = R() * W, y = R() * H, r = 120 + R() * 320;
+      const b = ctx.createRadialGradient(x, y, 0, x, y, r);
+      b.addColorStop(0, hexA(R() < 0.6 ? accent : "#ffffff", 0.05 + R() * 0.12)); b.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = b; ctx.fillRect(0, 0, W, H);
+    }
+  }
+}
+function drawPicture(ctx, W, H, img) {
+  const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height, s = Math.max(W / iw, H / ih);
+  ctx.drawImage(img, (W - iw * s) / 2, (H - ih * s) / 2, iw * s, ih * s);
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, "rgba(0,0,0,.15)"); g.addColorStop(1, "rgba(0,0,0,.7)");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
+function drawBrandThumb(canvas, { text, style, accent, img, brand, seed }) {
+  const W = 1280, H = 720;
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  const R = rng(seed || text);
+  if (img) drawPicture(ctx, W, H, img); else drawBackground(ctx, W, H, style, accent, R);
+  // Song title: big, bold, outlined, up to 3 lines.
+  const words = String(text || "").toUpperCase().trim();
+  let size = 150, lines;
+  ctx.textAlign = "center"; ctx.lineJoin = "round";
+  do { ctx.font = `900 ${size}px -apple-system, "Helvetica Neue", Impact, sans-serif`; lines = wrap(ctx, words, W - 140); size -= 6; }
+  while ((lines.length > 3 || lines.some((l) => ctx.measureText(l).width > W - 100)) && size > 50);
+  size += 6;
+  const lh = size * 1.02, top = H / 2 - (lines.length * lh) / 2 + size * 0.78 - (brand ? 20 : 0);
+  lines.forEach((l, i) => {
+    const y = top + i * lh;
+    ctx.lineWidth = size / 7; ctx.strokeStyle = "#000"; ctx.strokeText(l, W / 2, y);
+    ctx.fillStyle = i === lines.length - 1 && lines.length > 1 ? accent : "#fff"; ctx.fillText(l, W / 2, y);
+  });
+  if (brand) {
+    ctx.font = `800 40px -apple-system, "Helvetica Neue", sans-serif`;
+    const t = brand.toUpperCase(), tw = ctx.measureText(t).width + 48, x = (W - tw) / 2, y = H - 92;
+    ctx.fillStyle = "rgba(0,0,0,.65)"; ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, tw, 60, 30) : ctx.rect(x, y, tw, 60); ctx.fill();
+    ctx.strokeStyle = accent; ctx.lineWidth = 3; ctx.stroke();
+    ctx.fillStyle = "#fff"; ctx.fillText(t, W / 2, y + 44);
+  }
+}
+
+const th = { rows: [], pics: [] }; // rows: {id, title, text, style, accent, tick, thumbUrl}
+const songName = (title) => stripArtists(title).replace(/\s*[|]\s*[^|]*$/, "").replace(/#\w+/g, "").replace(/\s*[(\[](?:official\s+)?(?:music video|audio|lyrics?|visuali[sz]er)[)\]]/gi, "").replace(/\s{2,}/g, " ").trim();
+$("thStyle").onchange = () => { $("thPicBtn").hidden = $("thStyle").value !== "pic"; if (th.rows.length) thRestyle(); };
+$("thBrand").onchange = () => th.rows.length && thRender();
+$("thPic").onchange = async (e) => {
+  const files = [...e.target.files]; e.target.value = "";
+  th.pics = [];
+  for (const f of files.slice(0, 20)) { try { th.pics.push(await loadPicture(f)); } catch (err) { alert(err.message); } }
+  if (th.rows.length) thRender();
+};
+function thRestyle() {
+  const st = $("thStyle").value;
+  th.rows.forEach((r, i) => { r.style = st === "mix" || st === "pic" ? TH_STYLES[i % TH_STYLES.length] : st; r.accent = TH_ACCENT[r.style]; });
+  thRender();
+}
+function thRender() {
+  const brand = $("thBrand").checked ? channelName() || "" : "";
+  const usePic = $("thStyle").value === "pic" && th.pics.length;
+  $("thTools").hidden = $("thGoBtn").hidden = !th.rows.length;
+  $("thList").innerHTML = `<p class="hint">${th.rows.length} videos. Edit the text under any thumbnail; untick ones to keep as they are.</p>` + th.rows.map((r) => `
+    <div class="throw"><label class="check"><input type="checkbox" data-id="${r.id}" ${r.tick ? "checked" : ""}> ${esc(r.title)}</label>
+      <div class="thpair"><figure>${r.thumbUrl ? `<img src="${esc(r.thumbUrl)}" alt="">` : ""}<figcaption>now</figcaption></figure><figure><canvas data-id="${r.id}"></canvas><figcaption>new</figcaption></figure></div>
+      <input data-id="${r.id}" maxlength="60" value="${esc(r.text)}"></div>`).join("");
+  th.rows.forEach((r, i) => {
+    const c = $("thList").querySelector(`canvas[data-id="${r.id}"]`);
+    r.draw = () => drawBrandThumb(c, { text: r.text, style: r.style, accent: r.accent, img: usePic ? th.pics[i % th.pics.length] : null, brand, seed: r.id });
+    r.draw();
+  });
+  $("thList").querySelectorAll("input[type=checkbox]").forEach((c) => (c.onchange = () => (th.rows.find((r) => r.id === c.dataset.id).tick = c.checked)));
+  $("thList").querySelectorAll("input:not([type])").forEach((i) => (i.oninput = () => { const r = th.rows.find((x) => x.id === i.dataset.id); r.text = i.value; r.draw(); }));
+}
+
+$("thLoadBtn").onclick = async () => {
+  if ($("thStyle").value === "pic" && !th.pics.length) return alert("Choose your picture(s) first, or pick a background the app draws.");
+  const btn = $("thLoadBtn"); btn.disabled = true;
+  try {
+    status("thStatus", "Loading your videos…");
+    const vids = await loadAllVideos();
+    th.rows = vids.map((v) => ({
+      id: v.id, title: v.snippet.title, text: songName(v.snippet.title) || v.snippet.title,
+      thumbUrl: v.snippet.thumbnails?.medium?.url || v.snippet.thumbnails?.default?.url || "",
+      tick: !/#shorts/i.test(v.snippet.title + " " + (v.snippet.description || "")), // Shorts don't show custom thumbnails in the Shorts feed
+    }));
+    thRestyle();
+    $("thAIBtn").hidden = false;
+    status("thStatus", "Thumbnails ready ✓ Check them, then tap Replace. Shorts are unticked (YouTube shows a frame for those in the Shorts feed).", "ok");
+  } catch (e) { status("thStatus", e.message, "err"); }
+  finally { btn.disabled = false; }
+};
+$("thAllBtn").onclick = () => { th.rows.forEach((r) => (r.tick = true)); thRender(); };
+$("thNoneBtn").onclick = () => { th.rows.forEach((r) => (r.tick = false)); thRender(); };
+
+$("thAIBtn").onclick = async () => {
+  if (!aiReady()) return alert("Add your Claude API key in Settings to use AI. The thumbnails above already work without it.");
+  const btn = $("thAIBtn"); btn.disabled = true;
+  try {
+    const keepPics = $("thStyle").value === "pic";
+    for (let i = 0; i < th.rows.length; i += 25) {
+      const batch = th.rows.slice(i, i + 25);
+      status("thStatus", `AI is designing thumbnails… ${Math.min(i + 25, th.rows.length)} / ${th.rows.length}`);
+      const out = await ai({
+        system: `You design YouTube thumbnails for a music channel (${settings.niche || "UK rap"}). For each song, pick a background style that fits its mood (night = city at night, gold = luxury/money, neon = energetic/late-night, smoke = dark/moody/spiritual), an accent colour as #rrggbb, and big thumbnail text of 1-4 words: the song name or a shorter punchy version of it. Never include any artist or person's name. Return one design per song, same order.`,
+        content: [{ type: "text", text: JSON.stringify(batch.map((r) => r.text)) }],
+        schema: { type: "object", properties: { designs: arr({ type: "object", properties: { style: { type: "string", enum: TH_STYLES }, accent: str, text: str }, required: ["style", "accent", "text"], additionalProperties: false }) }, required: ["designs"], additionalProperties: false },
+        effort: "low",
+      });
+      if (!Array.isArray(out.designs) || out.designs.length !== batch.length) throw new Error("AI returned the wrong number of designs. Try again.");
+      batch.forEach((r, k) => {
+        const d = out.designs[k];
+        if (!keepPics && TH_STYLES.includes(d.style)) r.style = d.style;
+        if (/^#[0-9a-f]{6}$/i.test(d.accent)) r.accent = d.accent;
+        if (d.text?.trim()) r.text = d.text.replace(/[<>]/g, " ").replace(/\s{2,}/g, " ").trim().slice(0, 60);
+      });
+    }
+    thRender();
+    status("thStatus", "AI designs ready ✓ Check them, then tap Replace.", "ok");
+  } catch (e) { status("thStatus", e.message, "err"); }
+  finally { btn.disabled = false; }
+};
+
+$("thGoBtn").onclick = async () => {
+  const todo = th.rows.filter((r) => r.tick);
+  if (!todo.length) return alert("Nothing ticked.");
+  if (!confirm(`Replace the thumbnails of ${todo.length} video${todo.length > 1 ? "s" : ""} on ${channelName() || "your channel"}?`)) return;
+  const btn = $("thGoBtn"); btn.disabled = true;
+  let ok = 0;
+  const fails = [];
+  try {
+    for (const [i, r] of todo.entries()) {
+      status("thStatus", `Replacing ${i + 1} of ${todo.length}: ${r.title}`);
+      try {
+        await getToken(2);
+        const c = $("thList").querySelector(`canvas[data-id="${r.id}"]`);
+        let q = 0.9, blob;
+        do { blob = await new Promise((res) => c.toBlob(res, "image/jpeg", q)); q -= 0.1; } while (blob.size > 2e6 && q > 0.4);
+        await setThumbnail(r.id, blob);
+        r.tick = false; ok++;
+        const img = $("thList").querySelector(`input[type=checkbox][data-id="${r.id}"]`)?.closest(".throw")?.querySelector("img");
+        if (img) img.src = c.toDataURL("image/jpeg", 0.6);
+      } catch (e) {
+        if (/permission|verif|forbidden/i.test(e.message)) { fails.push("Your channel can't use custom thumbnails yet. Verify it with your phone number at youtube.com/verify, then try again."); break; }
+        fails.push(`${r.title}: ${e.message}`);
+        if (/quota/i.test(e.message)) { fails.push("YouTube's daily limit reached. Tap Replace again tomorrow for the rest."); break; }
+        if (/sign in/i.test(e.message)) break;
+      }
+    }
+  } finally { btn.disabled = false; }
+  $("thList").querySelectorAll("input[type=checkbox]").forEach((c) => (c.checked = th.rows.find((r) => r.id === c.dataset.id).tick));
+  status("thStatus", `Replaced ${ok} of ${todo.length} ✓${fails.length ? `\nNot replaced:\n${fails.join("\n")}` : ""}${ok ? "\nYouTube can take a few minutes to show new thumbnails." : ""}`, fails.length ? "err" : "ok");
 };
 
 $("rnAllBtn").onclick = () => { rn.rows.forEach((r) => (r.tick = true)); rnRender(); };

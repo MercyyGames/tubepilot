@@ -264,6 +264,29 @@
       <p id="rnStatus" class="status"></p>
     </div>
     <div class="card">
+      <h2>🖼 New thumbnails</h2>
+      <p class="hint">Makes a fresh thumbnail for every video: the song title on artwork drawn by the app (or your own pictures), branded with your channel name. Use it to replace old thumbnails, e.g. ones showing another artist. Custom thumbnails need a phone-verified channel (youtube.com/verify).</p>
+      <label>Background
+        <select id="thStyle">
+          <option value="mix">🎲 Mix (a different look per video)</option>
+          <option value="night">🌃 City at night</option>
+          <option value="gold">✨ Gold luxury</option>
+          <option value="neon">💜 Neon</option>
+          <option value="smoke">🌫 Smoke</option>
+          <option value="pic">🖼 My own picture(s)</option>
+        </select></label>
+      <label class="filebtn" id="thPicBtn" hidden>🖼 Choose picture(s)<input type="file" id="thPic" accept="image/*" multiple hidden></label>
+      <label class="check"><input type="checkbox" id="thBrand" checked> Put my channel name on each thumbnail</label>
+      <div class="row">
+        <button id="thLoadBtn" class="primary">Make thumbnails</button>
+        <button id="thAIBtn" hidden>✨ Let AI design them</button>
+      </div>
+      <div id="thTools" class="row" hidden><button id="thAllBtn">Tick all</button><button id="thNoneBtn">Untick all</button></div>
+      <div id="thList"></div>
+      <button id="thGoBtn" class="primary big" hidden>Replace ticked thumbnails</button>
+      <p id="thStatus" class="status"></p>
+    </div>
+    <div class="card">
       <h2>Growth plan</h2>
       <div class="row">
         <button id="chPlanBtn">✨ AI growth plan</button>

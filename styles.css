@@ -86,3 +86,12 @@ details.mp3auto[open] summary { margin-bottom: 8px; }
 .rnrow { border-top: 1px solid #2a2a33; padding: 8px 0; }
 .rnrow s { color: #8a8a96; font-size: 13px; }
 .rnrow input:not([type]) { width: 100%; margin-top: 4px; }
+
+.throw { border-top: 1px solid #2a2a33; padding: 10px 0; }
+.thpair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 6px 0; }
+.thpair figure { margin: 0; }
+.thpair img, .thpair canvas { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 8px; background: #111; display: block; }
+.thpair figcaption { font-size: 12px; color: #8a8a96; text-align: center; }
+.throw input:not([type]) { width: 100%; }
+
+[hidden] { display: none !important; }
