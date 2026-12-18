@@ -24,7 +24,8 @@ function loadSettingsForm() {
   $("saveSettings").onclick = () => {
     for (const k of SETTINGS_KEYS) settings[k] = $(map[k]).value.trim();
     localStorage.setItem("tp.settings", JSON.stringify(settings));
-    status("setStatus", "Saved ✓", "ok");
+    status("setStatus", settings.clientId ? "Saved ✓ Now tap “Sign in with Google” at the top." : "Saved ✓", "ok");
+    if (settings.clientId) $("welcome").hidden = true;
   };
 }
 
@@ -1308,7 +1309,12 @@ $("auCategory").innerHTML = $("upCategory").innerHTML;
 const justSignedIn = handleOAuthRedirect();
 renderAuth();
 refreshQueueBanner();
-if (!settings.clientId) showTab("settings");
+if (!settings.clientId) {
+  $("welcome").hidden = false;
+  $("wOrigin").textContent = location.origin;
+  $("wRedirect").textContent = redirectUri();
+  showTab("settings");
+}
 else if (justSignedIn) { showTab(localStorage.getItem("tp.returnTab") || "auto"); loadMyChannel(); }
 else if (auth && minutesLeft() >= 1) loadMyChannel();
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});

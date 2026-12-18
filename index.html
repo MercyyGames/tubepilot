@@ -225,6 +225,18 @@
 
   <!-- SETTINGS -->
   <section id="tab-settings" class="tab">
+    <div class="card welcome" id="welcome" hidden>
+      <h2>👋 Welcome! One-time setup</h2>
+      <p class="hint">TubePilot needs a free Google “Client ID” to upload to your channel. Make one here (tap each link):</p>
+      <ol class="md">
+        <li><a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">Create a project</a> named TubePilot</li>
+        <li>Enable <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener">YouTube Data API v3</a> and <a href="https://console.cloud.google.com/apis/library/youtubeanalytics.googleapis.com" target="_blank" rel="noopener">YouTube Analytics API</a></li>
+        <li><a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener">Consent screen</a>: Get started → External</li>
+        <li><a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener">Add yourself as a test user</a></li>
+        <li><a href="https://console.cloud.google.com/auth/clients/create" target="_blank" rel="noopener">Create a client</a>: Web application, origin <code id="wOrigin"></code>, redirect URI <code id="wRedirect"></code></li>
+        <li>Paste the Client ID below, tap <b>Save</b>, then <b>Sign in with Google</b>.</li>
+      </ol>
+    </div>
     <div class="card">
       <h2>YouTube connection</h2>
       <label>Google OAuth Client ID

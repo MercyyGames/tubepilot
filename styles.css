@@ -71,3 +71,7 @@ a { color: #6ab0ff; }
 #auReview > h2 { padding: 4px 4px 8px; }
 #stage { position: fixed; left: 0; top: 0; width: 2px; height: 2px; overflow: hidden; opacity: 0.01; pointer-events: none; z-index: -1; }
 #stage video, #stage canvas { width: 2px; height: 2px; }
+.welcome { border-color: var(--accent); }
+.welcome ol { padding-left: 20px; margin: 8px 0 0; }
+.welcome li { margin: 6px 0; }
+code { background: #111116; padding: 1px 5px; border-radius: 5px; font-size: 13px; word-break: break-all; }
