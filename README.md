@@ -1,0 +1,69 @@
+# TubePilot
+
+A free iPhone app for your YouTube channel:
+
+- **Upload**: upload from your Camera Roll, with title, description, tags, scheduling and a custom thumbnail.
+- **AI optimizer**: looks at your video's frames and notes, then writes 5+ titles, a description, tags, thumbnail text, a hook script, a pinned comment and watch-time tips. A free title score checks every title as you type.
+- **Shorts maker**: finds the best moments in a long video, frames them vertically (9:16) with a hook caption and progress bar, renders them on your phone, and sends them straight to Upload.
+- **The Council**: five AI advisors (Contrarian, First Principles, Expansionist, Outsider, Executor) answer on their own, review each other anonymously, and a chairman gives one verdict. It follows Karpathy's LLM Council method, as adapted in the `llm-council-skill` Claude Code skill.
+- **Channel**: subscribers, 28-day views, watch hours, average view duration and net subs. It also flags 🔥 videos that beat your average and can write an AI growth plan from your real numbers.
+
+It's a web app you add to your Home Screen. It opens full screen like a normal app, with no App Store and no $99/year developer fee.
+
+---
+
+## What's free and what isn't
+
+| Part | Cost |
+|---|---|
+| The app, hosting on GitHub Pages | Free |
+| YouTube uploads and stats (Google API) | Free (daily quota of about 6 uploads by default) |
+| Shorts moment finder, rendering, title score, checklist | Free, runs on your phone |
+| AI features (optimizer, AI Shorts picks and hooks, Council, growth plan) | Optional. Pay-as-you-go to Anthropic with your own Claude API key. The Model setting picks Opus, Sonnet or Haiku. Haiku is the cheapest; a Council run makes 11 calls. |
+
+---
+
+## Setup (about 15 minutes, once)
+
+### 1. Put the app online (free)
+1. Create a GitHub repository and upload everything in this folder.
+2. In the repository, go to **Settings → Pages → Branch: main / root → Save**.
+3. Your app is now at `https://YOUR-NAME.github.io/REPO-NAME/`.
+
+### 2. Get a Google OAuth Client ID (free)
+1. Go to <https://console.cloud.google.com/> and create a project.
+2. **APIs & Services → Library**: enable **YouTube Data API v3** and **YouTube Analytics API**.
+3. **APIs & Services → OAuth consent screen**: choose External, fill in the app name and your email. Under **Test users**, add the Google account that owns your channel.
+4. **APIs & Services → Credentials → Create credentials → OAuth client ID**:
+   - Type: **Web application**
+   - Authorized JavaScript origins: `https://YOUR-NAME.github.io`
+5. Copy the Client ID (it ends in `.apps.googleusercontent.com`).
+
+### 3. Install on your iPhone
+1. Open your app URL in **Safari**.
+2. Tap **Share → Add to Home Screen**.
+3. Open TubePilot from the Home Screen, go to **Settings**, paste the Client ID and tap **Save**.
+4. Optional: paste a Claude API key from <https://console.anthropic.com/> to turn on the AI features.
+
+---
+
+## ⚠️ Important: the "private (locked)" rule
+
+YouTube locks videos that are uploaded through a **new, unverified** Google API project to **private**. That's YouTube's rule for every third-party upload tool, not a bug in this app.
+
+To make API uploads public:
+- Apply for the free **YouTube API Services audit**: <https://support.google.com/youtube/contact/yt_api_form>. Approval usually takes a few weeks.
+- Until then, upload with TubePilot, then open the YouTube Studio app and switch the video to Public, or just use TubePilot for Shorts creation, titles, thumbnails, Council and stats, and post from the YouTube app.
+
+Other limits:
+- Custom thumbnails need a **phone-verified** channel (youtube.com/verify).
+- The default quota is 10,000 units a day, and one upload costs about 1,600, so roughly 6 uploads a day. You can request more in Google Cloud.
+- Keep the app open during uploads and Shorts rendering. iOS pauses background web apps.
+- Shorts render in real time, so a 30-second Short takes about 30 seconds.
+- For very large videos (over about 600 MB), the moment finder spreads clips evenly instead of analysing audio, to save phone memory.
+
+## Honest note on growth
+No app can guarantee subscribers. TubePilot handles the things that move the numbers: packaging (titles and thumbnails), hooks and retention, a steady supply of Shorts, consistency, and learning from what already works. What you put in front of the camera is still up to you.
+
+## Privacy
+Your Client ID and Claude key are stored only on your phone, in the browser's local storage. Video files go straight from your phone to YouTube. AI features send your notes and a few low-resolution frames to Anthropic.

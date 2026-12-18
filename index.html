@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f0f12">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="TubePilot">
+<title>TubePilot</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <h1>TubePilot</h1>
+  <button id="authBtn" class="chip">Sign in with Google</button>
+</header>
+
+<main>
+  <!-- UPLOAD -->
+  <section id="tab-upload" class="tab active">
+    <div class="card">
+      <h2>1. Pick a video</h2>
+      <input type="file" id="upFile" accept="video/*">
+      <video id="upPreview" playsinline controls hidden></video>
+      <p class="hint" id="upFileInfo"></p>
+    </div>
+
+    <div class="card">
+      <h2>2. What's it about?</h2>
+      <textarea id="upNotes" rows="3" placeholder="e.g. I tried 5 budget mics under $50 for gaming streams. The $19 one surprisingly won."></textarea>
+      <div class="row">
+        <button id="optimizeBtn" class="primary">✨ Optimize with AI</button>
+        <button id="councilTitleBtn">🏛 Council the titles</button>
+      </div>
+      <p class="hint">AI uses your Claude key (Settings). Without one you get the free built-in title checker.</p>
+      <div id="optOut"></div>
+    </div>
+
+    <div class="card">
+      <h2>3. Details</h2>
+      <label>Title <span class="count" id="titleCount">0/100</span>
+        <input id="upTitle" maxlength="100"></label>
+      <div id="titleScore" class="score"></div>
+      <label>Description <textarea id="upDesc" rows="6"></textarea></label>
+      <label>Tags (comma separated) <input id="upTags"></label>
+      <div class="grid2">
+        <label>Visibility
+          <select id="upPrivacy">
+            <option value="public">Public</option>
+            <option value="unlisted">Unlisted</option>
+            <option value="private">Private</option>
+            <option value="schedule">Schedule…</option>
+          </select></label>
+        <label>Category
+          <select id="upCategory">
+            <option value="22">People &amp; Blogs</option>
+            <option value="20">Gaming</option>
+            <option value="24">Entertainment</option>
+            <option value="27">Education</option>
+            <option value="28">Science &amp; Tech</option>
+            <option value="26">Howto &amp; Style</option>
+            <option value="17">Sports</option>
+            <option value="10">Music</option>
+            <option value="23">Comedy</option>
+            <option value="2">Autos</option>
+            <option value="19">Travel</option>
+            <option value="25">News &amp; Politics</option>
+          </select></label>
+      </div>
+      <label id="schedWrap" hidden>Publish at <input type="datetime-local" id="upSchedule"></label>
+      <label class="check"><input type="checkbox" id="upShort"> This is a Short (adds #Shorts)</label>
+      <label class="check"><input type="checkbox" id="upKids"> Made for kids</label>
+    </div>
+
+    <div class="card">
+      <h2>4. Thumbnail (optional)</h2>
+      <p class="hint">Scrub the preview above to a strong frame, then grab it.</p>
+      <div class="row">
+        <button id="grabFrameBtn">📸 Use current frame</button>
+        <label class="filebtn">🖼 Upload image<input type="file" id="thumbFile" accept="image/*" hidden></label>
+      </div>
+      <input id="thumbText" placeholder="Big thumbnail text (3–4 words max)">
+      <canvas id="thumbCanvas" width="1280" height="720" hidden></canvas>
+      <p class="hint">Custom thumbnails need a phone-verified YouTube channel.</p>
+    </div>
+
+    <button id="uploadBtn" class="primary big">⬆️ Upload to YouTube</button>
+    <div id="upProgress" class="progress" hidden><div></div></div>
+    <p id="upStatus" class="status"></p>
+  </section>
+
+  <!-- SHORTS -->
+  <section id="tab-shorts" class="tab">
+    <div class="card">
+      <h2>Make Shorts from a long video</h2>
+      <input type="file" id="shFile" accept="video/*">
+      <div class="grid2">
+        <label>Clip length
+          <select id="shLen">
+            <option value="15">15 s</option>
+            <option value="30" selected>30 s</option>
+            <option value="45">45 s</option>
+            <option value="58">58 s</option>
+          </select></label>
+        <label>How many
+          <select id="shCount">
+            <option>3</option><option selected>5</option><option>8</option>
+          </select></label>
+      </div>
+      <label>Layout
+        <select id="shLayout">
+          <option value="blur">Fit + blurred background (keeps everything)</option>
+          <option value="crop">Fill (center crop, full screen)</option>
+        </select></label>
+      <textarea id="shNotes" rows="2" placeholder="Optional: what's this video about? Helps the AI write hooks."></textarea>
+      <div class="row">
+        <button id="shFindBtn" class="primary">🔎 Find best moments</button>
+      </div>
+      <p class="hint">Moments are found free, on your phone, from loudness and energy spikes. With a Claude key the AI also looks at frames, re-ranks the moments and writes a hook and title for each.</p>
+      <p id="shStatus" class="status"></p>
+    </div>
+    <video id="shSource" playsinline hidden></video>
+    <div id="shClips"></div>
+  </section>
+
+  <!-- COUNCIL -->
+  <section id="tab-council" class="tab">
+    <div class="card">
+      <h2>🏛 The Council</h2>
+      <p class="hint">Five advisors answer on their own, review each other anonymously, then a chairman gives one verdict. Based on Karpathy's LLM Council method. Uses 11 AI calls.</p>
+      <select id="coPreset">
+        <option value="">Pick a starter question…</option>
+        <option>Which of these titles will get the most clicks, and why? (paste titles)</option>
+        <option>Here's my channel. What's the single biggest thing stopping it from growing?</option>
+        <option>Should I focus on Shorts or long videos for the next 30 days?</option>
+        <option>What should my next 5 videos be?</option>
+        <option>How often should I upload, given my time and my numbers?</option>
+      </select>
+      <textarea id="coQuestion" rows="5" placeholder="Ask anything with real stakes…"></textarea>
+      <label class="check"><input type="checkbox" id="coUseStats" checked> Include my channel stats (if signed in)</label>
+      <button id="coRunBtn" class="primary">Convene the council</button>
+      <p id="coStatus" class="status"></p>
+    </div>
+    <div id="coOut"></div>
+  </section>
+
+  <!-- CHANNEL -->
+  <section id="tab-channel" class="tab">
+    <div class="card">
+      <h2>Your channel</h2>
+      <button id="chLoadBtn" class="primary">Load my stats</button>
+      <div id="chSummary"></div>
+    </div>
+    <div class="card" id="chVideosCard" hidden>
+      <h2>Recent uploads</h2>
+      <div id="chVideos"></div>
+    </div>
+    <div class="card">
+      <h2>Growth plan</h2>
+      <div class="row">
+        <button id="chPlanBtn">✨ AI growth plan</button>
+        <button id="chCouncilBtn">🏛 Council my channel</button>
+      </div>
+      <div id="chPlan"></div>
+    </div>
+    <div class="card">
+      <h2>Free growth checklist</h2>
+      <div id="checklist"></div>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section id="tab-settings" class="tab">
+    <div class="card">
+      <h2>YouTube connection</h2>
+      <label>Google OAuth Client ID
+        <input id="setClientId" placeholder="xxxxxxxx.apps.googleusercontent.com" autocomplete="off"></label>
+      <p class="hint">Free. See the setup guide in README.md: takes about 10 minutes, once.</p>
+    </div>
+    <div class="card">
+      <h2>AI (optional)</h2>
+      <label>Claude API key
+        <input id="setApiKey" type="password" placeholder="sk-ant-…" autocomplete="off"></label>
+      <label>Model
+        <select id="setModel">
+          <option value="claude-opus-5-5">Claude Opus 5.5 (best)</option>
+          <option value="claude-sonnet-5-5">Claude Sonnet 5.5 (cheaper)</option>
+          <option value="claude-haiku-5-5">Claude Haiku 5.5 (cheapest)</option>
+        </select></label>
+      <p class="hint">Your key stays on this phone only and is sent only to Anthropic. The app itself is free; AI calls are billed by Anthropic to your key.</p>
+    </div>
+    <div class="card">
+      <h2>About your channel</h2>
+      <label>Niche / topic <input id="setNiche" placeholder="e.g. budget gaming gear reviews"></label>
+      <label>Who watches <input id="setAudience" placeholder="e.g. teens and 20s on a budget"></label>
+      <label>Your goal <input id="setGoal" placeholder="e.g. 1,000 subs and 4,000 watch hours"></label>
+      <label>Default description footer
+        <textarea id="setFooter" rows="3" placeholder="Links, socials, 'subscribe for more'…"></textarea></label>
+    </div>
+    <button id="saveSettings" class="primary big">Save</button>
+    <p id="setStatus" class="status"></p>
+  </section>
+</main>
+
+<nav class="tabs">
+  <button data-tab="upload" class="active"><span>⬆️</span>Upload</button>
+  <button data-tab="shorts"><span>✂️</span>Shorts</button>
+  <button data-tab="council"><span>🏛</span>Council</button>
+  <button data-tab="channel"><span>📈</span>Channel</button>
+  <button data-tab="settings"><span>⚙️</span>Settings</button>
+</nav>
+
+<script src="https://accounts.google.com/gsi/client" async></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,868 @@
+import Anthropic from "./vendor/anthropic.js";
+
+/* ---------------- basics ---------------- */
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const num = (n) => Number(n || 0).toLocaleString();
+
+function status(el, msg, kind = "") {
+  el = typeof el === "string" ? $(el) : el;
+  el.textContent = msg;
+  el.className = "status " + kind;
+}
+
+const SETTINGS_KEYS = ["clientId", "apiKey", "model", "niche", "audience", "goal", "footer"];
+const settings = JSON.parse(localStorage.getItem("tp.settings") || "{}");
+settings.model ||= "claude-opus-5-5";
+
+function loadSettingsForm() {
+  const map = { clientId: "setClientId", apiKey: "setApiKey", model: "setModel", niche: "setNiche", audience: "setAudience", goal: "setGoal", footer: "setFooter" };
+  for (const k of SETTINGS_KEYS) if (settings[k] != null) $(map[k]).value = settings[k];
+  $("saveSettings").onclick = () => {
+    for (const k of SETTINGS_KEYS) settings[k] = $(map[k]).value.trim();
+    localStorage.setItem("tp.settings", JSON.stringify(settings));
+    tokenClient = null; accessToken = null;
+    status("setStatus", "Saved ✓", "ok");
+  };
+}
+
+function channelContext() {
+  const parts = [];
+  if (settings.niche) parts.push(`Niche: ${settings.niche}`);
+  if (settings.audience) parts.push(`Audience: ${settings.audience}`);
+  if (settings.goal) parts.push(`Goal: ${settings.goal}`);
+  return parts.join("\n");
+}
+
+/* ---------------- tabs ---------------- */
+document.querySelectorAll("nav.tabs button").forEach((b) => {
+  b.onclick = () => showTab(b.dataset.tab);
+});
+function showTab(name) {
+  document.querySelectorAll("nav.tabs button").forEach((x) => x.classList.toggle("active", x.dataset.tab === name));
+  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + name));
+  window.scrollTo(0, 0);
+}
+
+/* ---------------- markdown (small, safe) ---------------- */
+function md(text) {
+  const lines = esc(text).split("\n");
+  let html = "", list = null;
+  const inline = (s) => s.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\*(.+?)\*/g, "<i>$1</i>");
+  const close = () => { if (list) { html += `</${list}>`; list = null; } };
+  for (const raw of lines) {
+    const l = raw.trimEnd();
+    let m;
+    if ((m = l.match(/^#{1,2}\s+(.*)/))) { close(); html += `<h2>${inline(m[1])}</h2>`; }
+    else if ((m = l.match(/^#{3,6}\s+(.*)/))) { close(); html += `<h3>${inline(m[1])}</h3>`; }
+    else if ((m = l.match(/^\s*[-*•]\s+(.*)/))) { if (list !== "ul") { close(); html += "<ul>"; list = "ul"; } html += `<li>${inline(m[1])}</li>`; }
+    else if ((m = l.match(/^\s*\d+[.)]\s+(.*)/))) { if (list !== "ol") { close(); html += "<ol>"; list = "ol"; } html += `<li>${inline(m[1])}</li>`; }
+    else if (!l.trim()) { close(); }
+    else { close(); html += `<p>${inline(l)}</p>`; }
+  }
+  close();
+  return `<div class="md">${html}</div>`;
+}
+
+/* ---------------- Claude ---------------- */
+function aiReady() { return !!settings.apiKey; }
+
+async function ai({ system, content, schema, maxTokens = 16000, effort = "medium" }) {
+  if (!aiReady()) throw new Error("Add your Claude API key in Settings to use AI features.");
+  const client = new Anthropic({ apiKey: settings.apiKey, dangerouslyAllowBrowser: true });
+  const model = settings.model || "claude-opus-5-5";
+  const output_config = { effort };
+  if (schema) output_config.format = { type: "json_schema", schema };
+  const req = {
+    model,
+    max_tokens: maxTokens,
+    system,
+    output_config,
+    messages: [{ role: "user", content }],
+  };
+  // Server-side refusal fallback (not offered on Haiku).
+  if (!model.includes("haiku")) {
+    req.betas = ["server-side-fallback-2026-07-01"];
+    req.fallbacks = "default";
+  }
+  let res;
+  try {
+    res = await client.beta.messages.create(req);
+  } catch (e) {
+    if (e instanceof Anthropic.AuthenticationError) throw new Error("Claude rejected the API key. Check it in Settings.");
+    if (e instanceof Anthropic.RateLimitError) throw new Error("Claude rate limit hit. Wait a minute and try again.");
+    if (e instanceof Anthropic.APIConnectionError) throw new Error("Couldn't reach Claude. Check your connection.");
+    if (e instanceof Anthropic.APIError) throw new Error(`Claude error ${e.status ?? ""}: ${e.message}`);
+    throw e;
+  }
+  if (res.stop_reason === "refusal") throw new Error("The AI declined this request.");
+  const text = res.content.filter((b) => b.type === "text").map((b) => b.text).join("");
+  if (!schema) return text;
+  try { return JSON.parse(text); }
+  catch { throw new Error("The AI's answer was cut off. Try again."); }
+}
+
+const obj = (properties) => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false });
+const arr = (items) => ({ type: "array", items });
+const str = { type: "string" };
+const int = { type: "integer" };
+
+/* ---------------- Google / YouTube ---------------- */
+const SCOPES = [
+  "https://www.googleapis.com/auth/youtube.upload",
+  "https://www.googleapis.com/auth/youtube.readonly",
+  "https://www.googleapis.com/auth/yt-analytics.readonly",
+].join(" ");
+let tokenClient = null, accessToken = null, tokenExpiry = 0;
+
+async function waitForGsi() {
+  for (let i = 0; i < 50 && !window.google?.accounts?.oauth2; i++) await sleep(100);
+  if (!window.google?.accounts?.oauth2) throw new Error("Google sign-in didn't load. Check your connection.");
+}
+
+async function getToken(interactive = true) {
+  if (accessToken && Date.now() < tokenExpiry - 60000) return accessToken;
+  if (!settings.clientId) { showTab("settings"); throw new Error("Add your Google OAuth Client ID in Settings first (see README)."); }
+  if (!interactive) throw new Error("Not signed in.");
+  await waitForGsi();
+  return new Promise((resolve, reject) => {
+    tokenClient = google.accounts.oauth2.initTokenClient({
+      client_id: settings.clientId,
+      scope: SCOPES,
+      callback: (r) => {
+        if (r.error) return reject(new Error("Google sign-in failed: " + r.error));
+        accessToken = r.access_token;
+        tokenExpiry = Date.now() + r.expires_in * 1000;
+        $("authBtn").textContent = "Signed in ✓";
+        resolve(accessToken);
+      },
+      error_callback: (e) => reject(new Error("Google sign-in closed: " + (e?.type || "unknown"))),
+    });
+    tokenClient.requestAccessToken();
+  });
+}
+
+async function gapi(url, opts = {}) {
+  const token = await getToken();
+  const res = await fetch(url, { ...opts, headers: { Authorization: `Bearer ${token}`, ...(opts.headers || {}) } });
+  if (!res.ok) {
+    let msg = res.statusText;
+    try { msg = (await res.json()).error?.message || msg; } catch {}
+    throw new Error(`YouTube API ${res.status}: ${msg}`);
+  }
+  return res.status === 204 ? null : res.json();
+}
+
+$("authBtn").onclick = async () => {
+  try { await getToken(); } catch (e) { alert(e.message); }
+};
+
+async function uploadVideo(file, meta, onProgress) {
+  const token = await getToken();
+  const init = await fetch("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json; charset=UTF-8",
+      "X-Upload-Content-Type": file.type || "video/*",
+      "X-Upload-Content-Length": String(file.size),
+    },
+    body: JSON.stringify(meta),
+  });
+  if (!init.ok) {
+    let msg = init.statusText;
+    try { msg = (await init.json()).error?.message || msg; } catch {}
+    throw new Error(`Upload couldn't start (${init.status}): ${msg}`);
+  }
+  const location = init.headers.get("Location");
+  if (!location) throw new Error("YouTube didn't return an upload address.");
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", location);
+    xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    xhr.setRequestHeader("Content-Type", file.type || "video/*");
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) resolve(JSON.parse(xhr.responseText));
+      else reject(new Error(`Upload failed (${xhr.status}): ${xhr.responseText.slice(0, 300)}`));
+    };
+    xhr.onerror = () => reject(new Error("Upload interrupted. Keep the app open and on Wi-Fi, then try again."));
+    xhr.send(file);
+  });
+}
+
+async function setThumbnail(videoId, blob) {
+  return gapi(`https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${encodeURIComponent(videoId)}`, {
+    method: "POST", headers: { "Content-Type": "image/jpeg" }, body: blob,
+  });
+}
+
+/* ---------------- frame helpers ---------------- */
+function onceEvent(el, ev) { return new Promise((r) => el.addEventListener(ev, r, { once: true })); }
+
+async function grabFrames(url, times, width = 384) {
+  const v = document.createElement("video");
+  v.muted = true; v.playsInline = true; v.preload = "auto"; v.src = url;
+  await onceEvent(v, "loadeddata");
+  const c = document.createElement("canvas");
+  const h = Math.round(width * (v.videoHeight / v.videoWidth || 9 / 16));
+  c.width = width; c.height = h;
+  const ctx = c.getContext("2d");
+  const out = [];
+  for (const t of times) {
+    v.currentTime = Math.min(Math.max(0, t), Math.max(0, v.duration - 0.1));
+    await onceEvent(v, "seeked");
+    ctx.drawImage(v, 0, 0, width, h);
+    out.push(c.toDataURL("image/jpeg", 0.6));
+  }
+  v.removeAttribute("src"); v.load();
+  return out;
+}
+const imgBlock = (dataUrl) => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: dataUrl.split(",")[1] } });
+
+/* ---------------- UPLOAD TAB ---------------- */
+const up = { file: null, url: null, thumbBlob: null };
+
+function setUploadFile(file) {
+  up.file = file;
+  if (up.url) URL.revokeObjectURL(up.url);
+  up.url = URL.createObjectURL(file);
+  const v = $("upPreview");
+  v.src = up.url; v.hidden = false;
+  $("upFileInfo").textContent = `${file.name} · ${(file.size / 1048576).toFixed(1)} MB`;
+  v.onloadedmetadata = () => {
+    $("upFileInfo").textContent += ` · ${fmtTime(v.duration)} · ${v.videoWidth}×${v.videoHeight}`;
+    if (v.videoHeight > v.videoWidth && v.duration <= 180) $("upShort").checked = true;
+  };
+}
+$("upFile").onchange = (e) => e.target.files[0] && setUploadFile(e.target.files[0]);
+
+$("upPrivacy").onchange = () => { $("schedWrap").hidden = $("upPrivacy").value !== "schedule"; };
+
+function scoreTitle(t) {
+  const checks = [];
+  const len = t.length;
+  checks.push([len >= 30 && len <= 65, len < 30 ? "Too short: aim for 30–65 chars" : len > 65 ? "Gets cut off on phones: aim ≤ 65 chars" : "Good length"]);
+  checks.push([/\d/.test(t), /\d/.test(t) ? "Has a number" : "A number often lifts clicks (e.g. “5 mics”, “$19”)"]);
+  checks.push([/\b(I|my|we)\b/i.test(t) || /\byou\b/i.test(t), "Personal or “you” framing"]);
+  checks.push([/(why|how|secret|never|stop|actually|surprising|mistake|vs\.?|tested|tried|best|worst|truth)/i.test(t), "Curiosity or stakes word"]);
+  checks.push([!/^[A-Z0-9 !?]{12,}$/.test(t), "Not ALL CAPS"]);
+  checks.push([(t.match(/[!?]/g) || []).length <= 2, "Not spammy punctuation"]);
+  const score = Math.round((checks.filter((c) => c[0]).length / checks.length) * 100);
+  return { score, checks };
+}
+function renderTitleScore() {
+  const t = $("upTitle").value;
+  $("titleCount").textContent = `${t.length}/100`;
+  if (!t) { $("titleScore").innerHTML = ""; return; }
+  const { score, checks } = scoreTitle(t);
+  $("titleScore").innerHTML = `<b>Title score ${score}/100</b><br>` +
+    checks.map(([ok, msg]) => `<span class="tag ${ok ? "good" : "bad"}">${ok ? "✓" : "•"} ${esc(msg)}</span>`).join("");
+}
+$("upTitle").oninput = renderTitleScore;
+
+function freeOptimize(notes) {
+  const words = (notes + " " + (settings.niche || "")).toLowerCase().match(/[a-z0-9$]{3,}/g) || [];
+  const stop = new Set("the and for with that this was are you your have from but not they them what when then than into about just very really".split(" "));
+  const tags = [...new Set(words.filter((w) => !stop.has(w)))].slice(0, 15);
+  const topic = (notes.split(/[.!?\n]/)[0].trim().replace(/^(i|we)\s+(tried|tested|made|did|built|reviewed)\s+/i, "").slice(0, 50) || "this")
+    .replace(/^./, (c) => c.toUpperCase());
+  return {
+    titles: [
+      { title: `I Tried ${topic} — Here's What Happened`, why: "Personal + curiosity" },
+      { title: `${topic}: The Truth Nobody Tells You`, why: "Stakes + curiosity" },
+      { title: `Stop Doing This Before You Try ${topic}`, why: "Warning hook" },
+    ],
+    description: `${notes}\n\n⏱ Chapters\n0:00 Intro\n\n${settings.footer || "Subscribe for more!"}`,
+    tags,
+  };
+}
+
+function renderOptimizer(r) {
+  const out = $("optOut");
+  let html = "<h3>Pick a title</h3>";
+  html += r.titles.map((t, i) => `<button class="pick" data-i="${i}">${esc(t.title)}<small>${esc(t.why)} · score ${scoreTitle(t.title).score}</small></button>`).join("");
+  if (r.thumbnailText?.length) html += `<h3>Thumbnail text ideas</h3><p>${r.thumbnailText.map(esc).join(" · ")}</p>`;
+  if (r.hook) html += `<h3>First 5 seconds (say this)</h3><p>${esc(r.hook)}</p>`;
+  if (r.bestTime) html += `<h3>When to post</h3><p>${esc(r.bestTime)}</p>`;
+  if (r.pinnedComment) html += `<h3>Pinned comment</h3><p>${esc(r.pinnedComment)}</p>`;
+  if (r.tips?.length) html += `<h3>Watch-time tips for this video</h3><ul>${r.tips.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>`;
+  out.innerHTML = html;
+  out.querySelectorAll(".pick").forEach((b) => (b.onclick = () => { $("upTitle").value = r.titles[b.dataset.i].title; renderTitleScore(); }));
+  $("upTitle").value = r.titles[0].title; renderTitleScore();
+  $("upDesc").value = r.description;
+  $("upTags").value = r.tags.join(", ");
+  if (r.thumbnailText?.[0] && !$("thumbText").value) $("thumbText").value = r.thumbnailText[0];
+}
+
+$("optimizeBtn").onclick = async () => {
+  const notes = $("upNotes").value.trim();
+  if (!notes) return alert("Tell me what the video is about first (step 2).");
+  const btn = $("optimizeBtn");
+  if (!aiReady()) { renderOptimizer(freeOptimize(notes)); return; }
+  btn.disabled = true; btn.textContent = "Thinking…";
+  try {
+    const content = [];
+    if (up.url) {
+      const d = $("upPreview").duration || 0;
+      if (d) (await grabFrames(up.url, [d * 0.1, d * 0.4, d * 0.75])).forEach((f) => content.push(imgBlock(f)));
+    }
+    content.push({ type: "text", text:
+      `Video notes from the creator:\n${notes}\n\nChannel:\n${channelContext() || "(not given)"}\n` +
+      `Format: ${$("upShort").checked ? "YouTube Short (vertical, under 3 min)" : "long-form video"}\n` +
+      (content.length ? "Frames from the video are attached.\n" : "") +
+      `Description footer to end the description with:\n${settings.footer || "(none)"}` });
+    const r = await ai({
+      system: "You are a YouTube growth strategist. Write packaging that earns clicks honestly (no misleading clickbait) and keeps viewers watching. Titles must stay under 70 characters. Tags: 8-15 relevant search phrases. The description's first two lines must hook and contain the main search keyword; include a chapters stub when long-form.",
+      content,
+      schema: obj({
+        titles: arr(obj({ title: str, why: str })),
+        description: str, tags: arr(str), thumbnailText: arr(str),
+        hook: str, bestTime: str, pinnedComment: str, tips: arr(str),
+      }),
+    });
+    renderOptimizer(r);
+  } catch (e) { alert(e.message); }
+  finally { btn.disabled = false; btn.textContent = "✨ Optimize with AI"; }
+};
+
+$("councilTitleBtn").onclick = () => {
+  const titles = [...$("optOut").querySelectorAll(".pick")].map((b) => b.firstChild.textContent);
+  const current = $("upTitle").value.trim();
+  const list = [...new Set([current, ...titles].filter(Boolean))];
+  if (!list.length) return alert("Get some title ideas first (Optimize), or type a title.");
+  $("coQuestion").value = `Which of these titles will get the most clicks AND the right viewers for this video? Rank them and suggest a better one if you can.\n\nVideo: ${$("upNotes").value.trim()}\n\nTitles:\n${list.map((t, i) => `${i + 1}. ${t}`).join("\n")}`;
+  showTab("council");
+};
+
+/* thumbnail */
+async function drawThumb(source) {
+  const c = $("thumbCanvas"), ctx = c.getContext("2d");
+  const sw = source.videoWidth || source.naturalWidth || source.width, sh = source.videoHeight || source.naturalHeight || source.height;
+  const s = Math.max(1280 / sw, 720 / sh);
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, 1280, 720);
+  ctx.drawImage(source, (1280 - sw * s) / 2, (720 - sh * s) / 2, sw * s, sh * s);
+  const text = $("thumbText").value.trim().toUpperCase();
+  if (text) {
+    ctx.font = "900 120px -apple-system, Impact, sans-serif";
+    ctx.textAlign = "left"; ctx.lineJoin = "round";
+    const lines = wrap(ctx, text, 760).slice(0, 3);
+    lines.forEach((l, i) => {
+      const y = 170 + i * 130;
+      ctx.lineWidth = 18; ctx.strokeStyle = "#000"; ctx.strokeText(l, 50, y);
+      ctx.fillStyle = i === lines.length - 1 ? "#ffde00" : "#fff"; ctx.fillText(l, 50, y);
+    });
+  }
+  c.hidden = false;
+  up.thumbBlob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.9));
+  up.thumbSource = source;
+}
+function wrap(ctx, text, maxW) {
+  const words = text.split(/\s+/), lines = [];
+  let line = "";
+  for (const w of words) {
+    const test = line ? line + " " + w : w;
+    if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = w; } else line = test;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+$("grabFrameBtn").onclick = () => {
+  const v = $("upPreview");
+  if (!up.file) return alert("Pick a video first.");
+  const snap = document.createElement("canvas");
+  snap.width = v.videoWidth; snap.height = v.videoHeight;
+  snap.getContext("2d").drawImage(v, 0, 0);
+  drawThumb(snap);
+};
+$("thumbFile").onchange = (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  const img = new Image();
+  img.onload = () => drawThumb(img);
+  img.src = URL.createObjectURL(f);
+};
+$("thumbText").oninput = () => up.thumbSource && drawThumb(up.thumbSource);
+
+$("uploadBtn").onclick = async () => {
+  if (!up.file) return alert("Pick a video first.");
+  let title = $("upTitle").value.trim();
+  if (!title) return alert("Add a title.");
+  const isShort = $("upShort").checked;
+  let desc = $("upDesc").value;
+  if (isShort && !/#shorts/i.test(title + desc)) desc = (desc ? desc + "\n\n" : "") + "#Shorts";
+  let privacy = $("upPrivacy").value, publishAt;
+  if (privacy === "schedule") {
+    const when = $("upSchedule").value;
+    if (!when) return alert("Pick a date and time to publish.");
+    publishAt = new Date(when).toISOString();
+    privacy = "private";
+  }
+  const meta = {
+    snippet: {
+      title, description: desc, categoryId: $("upCategory").value,
+      tags: $("upTags").value.split(",").map((t) => t.trim()).filter(Boolean).slice(0, 30),
+    },
+    status: { privacyStatus: privacy, selfDeclaredMadeForKids: $("upKids").checked, ...(publishAt ? { publishAt } : {}) },
+  };
+  const btn = $("uploadBtn"), bar = $("upProgress");
+  btn.disabled = true; bar.hidden = false; bar.firstElementChild.style.width = "0";
+  status("upStatus", "Uploading… keep the app open.");
+  try {
+    const video = await uploadVideo(up.file, meta, (p) => {
+      bar.firstElementChild.style.width = `${(p * 100).toFixed(0)}%`;
+      status("upStatus", `Uploading… ${(p * 100).toFixed(0)}% (keep the app open)`);
+    });
+    let msg = `Uploaded ✓  https://youtu.be/${video.id}`;
+    if (up.thumbBlob) {
+      try { await setThumbnail(video.id, up.thumbBlob); msg += "\nThumbnail set ✓"; }
+      catch (e) { msg += `\nThumbnail not set: ${e.message}`; }
+    }
+    if (video.status?.uploadStatus === "rejected") msg += "\nYouTube rejected the file.";
+    status("upStatus", msg + "\nIf it says “private (locked)”, see README → API audit.", "ok");
+  } catch (e) {
+    status("upStatus", e.message, "err");
+  } finally { btn.disabled = false; }
+};
+
+/* ---------------- SHORTS TAB ---------------- */
+const sh = { file: null, url: null, duration: 0, clips: [] };
+
+$("shFile").onchange = (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  sh.file = f;
+  if (sh.url) URL.revokeObjectURL(sh.url);
+  sh.url = URL.createObjectURL(f);
+  $("shSource").src = sh.url;
+  $("shClips").innerHTML = "";
+  status("shStatus", `${f.name} loaded.`);
+};
+
+async function loudnessCurve(file, step = 0.5) {
+  // Decoding audio of huge files can exhaust phone memory: skip above ~600 MB.
+  if (file.size > 600 * 1048576) return null;
+  try {
+    const buf = await file.arrayBuffer();
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const audio = await ctx.decodeAudioData(buf);
+    ctx.close();
+    const data = audio.getChannelData(0), sr = audio.sampleRate, hop = Math.floor(sr * step);
+    const curve = [];
+    for (let i = 0; i + hop <= data.length; i += hop) {
+      let sum = 0;
+      for (let j = i; j < i + hop; j += 8) sum += data[j] * data[j];
+      curve.push(Math.sqrt(sum / (hop / 8)));
+    }
+    return curve;
+  } catch { return null; }
+}
+
+function pickMoments(curve, duration, len, count, step = 0.5) {
+  const n = Math.floor(len / step);
+  const cands = [];
+  if (curve && curve.length > n) {
+    const max = Math.max(...curve) || 1, norm = curve.map((x) => x / max);
+    const mean = norm.reduce((a, b) => a + b, 0) / norm.length;
+    for (let s = 0; s + n <= norm.length; s += 2) {
+      const win = norm.slice(s, s + n);
+      const avg = win.reduce((a, b) => a + b, 0) / n;
+      const opening = win.slice(0, Math.floor(3 / step)).reduce((a, b) => a + b, 0) / Math.floor(3 / step);
+      const peaks = win.filter((x) => x > mean * 1.8).length / n; // laughs, shouts, hype
+      const silence = win.filter((x) => x < mean * 0.15).length / n; // dead air hurts retention
+      cands.push({ start: s * step, score: avg + 0.6 * opening + 0.8 * peaks - 1.2 * silence });
+    }
+  } else {
+    for (let t = 0; t + len <= duration; t += len / 2) cands.push({ start: t, score: 1 - Math.abs(t / duration - 0.35) });
+  }
+  cands.sort((a, b) => b.score - a.score);
+  const chosen = [];
+  for (const c of cands) {
+    if (chosen.every((x) => Math.abs(x.start - c.start) >= len)) chosen.push(c);
+    if (chosen.length >= count) break;
+  }
+  return chosen.map((c) => ({ start: c.start, end: Math.min(duration, c.start + len), score: c.score, hook: "", title: "", why: "" }));
+}
+
+$("shFindBtn").onclick = async () => {
+  if (!sh.file) return alert("Pick a long video first.");
+  const btn = $("shFindBtn"); btn.disabled = true;
+  try {
+    const v = $("shSource");
+    if (!v.duration) await onceEvent(v, "loadedmetadata");
+    sh.duration = v.duration;
+    const len = Math.min(+$("shLen").value, sh.duration), count = +$("shCount").value;
+    status("shStatus", "Listening for the best moments…");
+    const curve = await loudnessCurve(sh.file);
+    if (!curve) status("shStatus", "Video too big to analyse audio on this phone; spreading clips evenly instead.");
+    const pool = pickMoments(curve, sh.duration, len, aiReady() ? Math.min(count * 2, 12) : count);
+    status("shStatus", "Grabbing frames…");
+    for (const c of pool) c.frames = await grabFrames(sh.url, [c.start + len * 0.1, c.start + len * 0.5, c.start + len * 0.9], 320);
+    let clips = pool.slice(0, count);
+    if (aiReady()) {
+      status("shStatus", "AI is watching the moments and writing hooks…");
+      try {
+        const content = [];
+        pool.forEach((c, i) => {
+          content.push({ type: "text", text: `Moment ${i}: ${fmtTime(c.start)}–${fmtTime(c.end)} (audio energy rank ${i + 1})` });
+          c.frames.forEach((f) => content.push(imgBlock(f)));
+        });
+        content.push({ type: "text", text: `Video context: ${$("shNotes").value.trim() || "(none)"}\nChannel:\n${channelContext() || "(none)"}\nPick the best ${count} moments to become YouTube Shorts.` });
+        const r = await ai({
+          system: "You are a short-form video editor. You see 3 frames (start, middle, end) from each candidate moment of a long video. Choose the moments most likely to stop the scroll and be watched to the end. For each, write an on-screen hook (max 8 words, no emojis) and a Shorts title (max 60 chars). Return picks best-first.",
+          content,
+          schema: obj({ picks: arr(obj({ moment: int, hook: str, title: str, why: str })) }),
+          effort: "low",
+        });
+        const picked = r.picks.filter((p) => pool[p.moment]).slice(0, count).map((p) => ({ ...pool[p.moment], hook: p.hook, title: p.title, why: p.why }));
+        for (const c of pool) if (picked.length < count && !picked.some((x) => x.start === c.start)) picked.push(c);
+        clips = picked;
+      } catch (e) { status("shStatus", `AI step skipped: ${e.message}`, "err"); await sleep(1500); }
+    }
+    sh.clips = clips;
+    renderClips();
+    status("shStatus", `Found ${clips.length} moments. Edit the hook text, then render.`, "ok");
+  } catch (e) { status("shStatus", e.message, "err"); }
+  finally { btn.disabled = false; }
+};
+
+function renderClips() {
+  const box = $("shClips");
+  box.innerHTML = "";
+  sh.clips.forEach((c, i) => {
+    const d = document.createElement("div");
+    d.className = "clip";
+    d.innerHTML = `
+      <b>Short ${i + 1}</b> <span class="meta">${fmtTime(c.start)}–${fmtTime(c.end)}${c.why ? " · " + esc(c.why) : ""}</span><br>
+      ${(c.frames || []).map((f) => `<img src="${f}" alt="">`).join("")}
+      <input class="hook" placeholder="On-screen hook text" value="${esc(c.hook)}">
+      <input class="title" placeholder="Short title" value="${esc(c.title)}">
+      <div class="row">
+        <button class="small prev">▶ Preview</button>
+        <button class="small primary render">🎬 Render Short</button>
+      </div>
+      <div class="result"></div>`;
+    d.querySelector(".hook").oninput = (e) => (c.hook = e.target.value);
+    d.querySelector(".title").oninput = (e) => (c.title = e.target.value);
+    d.querySelector(".prev").onclick = () => previewClip(c);
+    d.querySelector(".render").onclick = (e) => renderShort(c, d.querySelector(".result"), e.target);
+    box.appendChild(d);
+  });
+}
+
+function previewClip(c) {
+  const v = $("shSource");
+  v.hidden = false; v.controls = true;
+  v.currentTime = c.start; v.play();
+  const stop = () => { if (v.currentTime >= c.end) { v.pause(); v.removeEventListener("timeupdate", stop); } };
+  v.addEventListener("timeupdate", stop);
+  v.scrollIntoView({ behavior: "smooth" });
+}
+
+const HAS_FILTER = "filter" in CanvasRenderingContext2D.prototype;
+
+function pickMime() {
+  const opts = ["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm"];
+  return opts.find((m) => window.MediaRecorder?.isTypeSupported?.(m)) || "";
+}
+
+async function renderShort(c, resultEl, btn) {
+  if (!window.MediaRecorder) return alert("This browser can't record video. Update iOS to 15 or newer.");
+  btn.disabled = true;
+  // Create audio + start playback inside the tap so iOS allows sound.
+  const actx = new (window.AudioContext || window.webkitAudioContext)();
+  const v = document.createElement("video");
+  v.playsInline = true; v.src = sh.url; v.preload = "auto";
+  const unlock = v.play().catch(() => {});
+  try {
+    await unlock; v.pause();
+    if (v.readyState < 1) await onceEvent(v, "loadedmetadata");
+    const W = 720, H = 1280;
+    const canvas = document.createElement("canvas");
+    canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext("2d");
+    const src = actx.createMediaElementSource(v);
+    const dest = actx.createMediaStreamDestination();
+    src.connect(dest);
+    const stream = canvas.captureStream(30);
+    dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
+    const mime = pickMime();
+    const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 6e6 } : undefined);
+    const chunks = [];
+    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    const done = new Promise((r) => (rec.onstop = r));
+
+    v.currentTime = c.start;
+    await onceEvent(v, "seeked");
+    const layout = $("shLayout").value;
+    const total = c.end - c.start;
+    const draw = () => {
+      const vw = v.videoWidth, vh = v.videoHeight;
+      ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+      if (layout === "crop") {
+        const s = Math.max(W / vw, H / vh);
+        ctx.drawImage(v, (W - vw * s) / 2, (H - vh * s) / 2, vw * s, vh * s);
+      } else {
+        const bs = Math.max(W / vw, H / vh);
+        if (HAS_FILTER) ctx.filter = "blur(24px) brightness(0.55)";
+        ctx.drawImage(v, (W - vw * bs) / 2, (H - vh * bs) / 2, vw * bs, vh * bs);
+        if (HAS_FILTER) ctx.filter = "none";
+        else { ctx.fillStyle = "rgba(0,0,0,.65)"; ctx.fillRect(0, 0, W, H); }
+        const s = W / vw;
+        ctx.drawImage(v, 0, (H - vh * s) / 2, W, vh * s);
+      }
+      const t = v.currentTime - c.start;
+      const showHook = c.hook && (layout === "blur" || t < 5);
+      if (showHook) {
+        ctx.font = "800 54px -apple-system, Impact, sans-serif";
+        ctx.textAlign = "center"; ctx.lineJoin = "round";
+        wrap(ctx, c.hook.toUpperCase(), W - 80).slice(0, 3).forEach((l, i) => {
+          const y = 200 + i * 66;
+          ctx.lineWidth = 10; ctx.strokeStyle = "#000"; ctx.strokeText(l, W / 2, y);
+          ctx.fillStyle = "#fff"; ctx.fillText(l, W / 2, y);
+        });
+      }
+      ctx.fillStyle = "rgba(255,255,255,.25)"; ctx.fillRect(0, H - 10, W, 10);
+      ctx.fillStyle = "#ff3b30"; ctx.fillRect(0, H - 10, W * Math.min(1, t / total), 10);
+    };
+
+    draw();
+    rec.start(1000);
+    await v.play();
+    await new Promise((resolve) => {
+      const tick = () => {
+        draw();
+        const pct = Math.min(100, ((v.currentTime - c.start) / total) * 100);
+        btn.textContent = `Rendering ${pct.toFixed(0)}%`;
+        if (v.currentTime >= c.end || v.ended) return resolve();
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    v.pause(); rec.stop(); await done; actx.close();
+
+    const type = (mime || "video/mp4").split(";")[0];
+    const blob = new Blob(chunks, { type });
+    const ext = type.includes("webm") ? "webm" : "mp4";
+    const url = URL.createObjectURL(blob);
+    const name = `short-${Math.round(c.start)}s.${ext}`;
+    resultEl.innerHTML = `<video src="${url}" controls playsinline></video>
+      <div class="row"><a download="${name}" href="${url}"><button class="small">💾 Save</button></a>
+      <button class="small primary send">⬆️ Upload this Short</button></div>`;
+    resultEl.querySelector(".send").onclick = () => {
+      setUploadFile(new File([blob], name, { type }));
+      $("upTitle").value = c.title || c.hook || "";
+      $("upNotes").value = `Short clip. Hook: ${c.hook}. ${$("shNotes").value}`;
+      $("upShort").checked = true;
+      renderTitleScore();
+      showTab("upload");
+    };
+  } catch (e) {
+    resultEl.innerHTML = `<p class="status err">${esc(e.message)}</p>`;
+  } finally {
+    btn.disabled = false; btn.textContent = "🎬 Render Short";
+    v.removeAttribute("src");
+  }
+}
+
+/* ---------------- COUNCIL ---------------- */
+const ADVISORS = [
+  { name: "The Contrarian", style: "Actively looks for what's wrong, what's missing, what will fail. Assumes the idea has a fatal flaw and tries to find it. Not a pessimist: the friend who saves you from a bad deal by asking the questions you're avoiding." },
+  { name: "The First Principles Thinker", style: "Ignores the surface-level question and asks what we're actually trying to solve. Strips away assumptions and rebuilds the problem from the ground up. Will say 'you're asking the wrong question' when that's true." },
+  { name: "The Expansionist", style: "Looks for upside everyone else is missing. What could be bigger? What adjacent opportunity is hiding? Doesn't care about risk; cares about what happens if this works even better than expected." },
+  { name: "The Outsider", style: "Has zero context about the creator or their field. Responds purely to what's in front of them, like a random viewer scrolling past. Catches the curse of knowledge: things obvious to the creator but confusing to everyone else." },
+  { name: "The Executor", style: "Only cares whether this can actually be done and the fastest path to doing it. Looks at every idea through 'OK, but what do you do Monday morning?' If an idea has no clear first step, says so." },
+];
+
+$("coPreset").onchange = (e) => { if (e.target.value) $("coQuestion").value = e.target.value + "\n\n"; };
+
+function shuffle(a) { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+
+async function runCouncil(question) {
+  const out = $("coOut");
+  const framed = [
+    question,
+    channelContext() && `\nCreator's channel:\n${channelContext()}`,
+    $("coUseStats").checked && ch.summary && `\nChannel numbers:\n${ch.summary}`,
+    "\nPlatform: YouTube. The creator wants more subscribers, views and watch time.",
+  ].filter(Boolean).join("\n");
+
+  out.innerHTML = `<div class="card"><h2>Advisors</h2><div id="coAdv"></div></div>`;
+  status("coStatus", "Step 1 of 3: five advisors are thinking independently…");
+  const advBox = $("coAdv");
+  const responses = await Promise.all(ADVISORS.map(async (a) => {
+    const det = document.createElement("details");
+    det.innerHTML = `<summary>${a.name} · thinking…</summary>`;
+    advBox.appendChild(det);
+    try {
+      const text = await ai({
+        system: `You are ${a.name} on an LLM Council.\n\nYour thinking style: ${a.style}`,
+        content: `A YouTube creator has brought this question to the council:\n\n---\n${framed}\n---\n\nRespond from your perspective. Be direct and specific. Don't hedge or try to be balanced. Lean fully into your assigned angle. The other advisors will cover the angles you're not covering.\n\nKeep your response between 150-300 words. No preamble. Go straight into your analysis.`,
+        maxTokens: 4000,
+      });
+      det.innerHTML = `<summary>${a.name} ✓</summary>${md(text)}`;
+      return { advisor: a.name, text };
+    } catch (e) {
+      det.innerHTML = `<summary>${a.name} ✗</summary><p class="status err">${esc(e.message)}</p>`;
+      return { advisor: a.name, text: null, error: e.message };
+    }
+  }));
+  const ok = responses.filter((r) => r.text);
+  if (ok.length < 3) throw new Error(`Only ${ok.length} advisors answered: ${responses.find((r) => r.error)?.error || ""}`);
+
+  status("coStatus", "Step 2 of 3: anonymous peer review…");
+  const letters = "ABCDE";
+  const anon = shuffle(ok).map((r, i) => ({ ...r, letter: letters[i] }));
+  const anonText = anon.map((r) => `**Response ${r.letter}:**\n${r.text}`).join("\n\n");
+  out.insertAdjacentHTML("beforeend", `<div class="card"><h2>Peer reviews</h2><p class="hint">Reviewers saw responses as letters only.</p><div id="coRev"></div></div>`);
+  const revBox = $("coRev");
+  const reviews = await Promise.all(ok.map(async (_, i) => {
+    const det = document.createElement("details");
+    det.innerHTML = `<summary>Reviewer ${i + 1} · reading…</summary>`;
+    revBox.appendChild(det);
+    try {
+      const text = await ai({
+        system: "You review the outputs of an LLM Council.",
+        content: `${ok.length} advisors independently answered this question:\n\n---\n${framed}\n---\n\nHere are their anonymized responses:\n\n${anonText}\n\nAnswer these three questions. Be specific. Reference responses by letter.\n\n1. Which response is the strongest? Why?\n2. Which response has the biggest blind spot? What is it missing?\n3. What did ALL responses miss that the council should consider?\n\nKeep your review under 200 words. Be direct.`,
+        maxTokens: 3000,
+        effort: "low",
+      });
+      det.innerHTML = `<summary>Reviewer ${i + 1} ✓</summary>${md(text)}`;
+      return text;
+    } catch (e) {
+      det.innerHTML = `<summary>Reviewer ${i + 1} ✗</summary><p class="status err">${esc(e.message)}</p>`;
+      return null;
+    }
+  }));
+  const key = anon.map((r) => `Response ${r.letter} = ${r.advisor}`).join("; ");
+
+  status("coStatus", "Step 3 of 3: the chairman is writing the verdict…");
+  const verdict = await ai({
+    system: "You are the Chairman of an LLM Council. Your job is to synthesize the work of the advisors and their peer reviews into a final verdict.",
+    content: `The question brought to the council:\n---\n${framed}\n---\n\nADVISOR RESPONSES:\n\n${ok.map((r) => `**${r.advisor}:**\n${r.text}`).join("\n\n")}\n\nPEER REVIEWS (letters map as: ${key}):\n\n${reviews.filter(Boolean).map((r, i) => `Review ${i + 1}:\n${r}`).join("\n\n")}\n\nProduce the council verdict using this exact structure:\n\n## Where the Council Agrees\n## Where the Council Clashes\n## Blind Spots the Council Caught\n## The Recommendation\n## The One Thing to Do First\n\nBe direct. Don't hedge. Give a real answer, not "it depends". Keep it readable on a phone.`,
+    maxTokens: 8000,
+    effort: "high",
+  });
+  out.insertAdjacentHTML("afterbegin", `<div class="card verdict"><h2>🏛 Council verdict</h2>${md(verdict)}<button class="small" id="coSave">💾 Save report</button></div>`);
+  $("coSave").onclick = () => {
+    const html = `<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Council report</title><style>body{font-family:system-ui;max-width:720px;margin:auto;padding:16px;line-height:1.5}details{border:1px solid #ddd;border-radius:8px;padding:8px;margin:8px 0}</style><h1>Council report</h1><p><b>Question:</b></p>${md(framed)}<h2>Verdict</h2>${md(verdict)}<h2>Advisors</h2>${ok.map((r) => `<details><summary>${r.advisor}</summary>${md(r.text)}</details>`).join("")}<h2>Peer reviews</h2><p>${esc(key)}</p>${reviews.filter(Boolean).map((r, i) => `<details><summary>Review ${i + 1}</summary>${md(r)}</details>`).join("")}<p><small>${new Date().toLocaleString()}</small></p>`;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    a.download = `council-report-${Date.now()}.html`;
+    a.click();
+  };
+  status("coStatus", "Done ✓", "ok");
+}
+
+$("coRunBtn").onclick = async () => {
+  const q = $("coQuestion").value.trim();
+  if (!q) return alert("Type a question for the council.");
+  if (!aiReady()) { showTab("settings"); return alert("The council needs a Claude API key (Settings)."); }
+  const btn = $("coRunBtn"); btn.disabled = true;
+  try { await runCouncil(q); window.scrollTo(0, 0); }
+  catch (e) { status("coStatus", e.message, "err"); }
+  finally { btn.disabled = false; }
+};
+
+/* ---------------- CHANNEL ---------------- */
+const ch = { summary: "" };
+const isoDur = (d) => { const m = d.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/) || []; return (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0); };
+const ymd = (d) => d.toISOString().slice(0, 10);
+
+$("chLoadBtn").onclick = async () => {
+  const btn = $("chLoadBtn"); btn.disabled = true; btn.textContent = "Loading…";
+  try {
+    const c = (await gapi("https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics,contentDetails&mine=true")).items?.[0];
+    if (!c) throw new Error("No YouTube channel on this Google account.");
+    const s = c.statistics;
+    let a28 = null;
+    try {
+      const end = new Date(), start = new Date(Date.now() - 28 * 864e5);
+      const r = await gapi(`https://youtubeanalytics.googleapis.com/v2/reports?ids=channel==MINE&startDate=${ymd(start)}&endDate=${ymd(end)}&metrics=views,estimatedMinutesWatched,averageViewDuration,subscribersGained,subscribersLost`);
+      a28 = r.rows?.[0];
+    } catch (e) { console.warn("analytics", e); }
+    const uploads = c.contentDetails.relatedPlaylists.uploads;
+    const pl = await gapi(`https://www.googleapis.com/youtube/v3/playlistItems?part=contentDetails&maxResults=25&playlistId=${uploads}`);
+    const ids = (pl.items || []).map((i) => i.contentDetails.videoId).join(",");
+    const vids = ids ? (await gapi(`https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics,contentDetails&id=${ids}`)).items : [];
+
+    let html = `<p><b>${esc(c.snippet.title)}</b></p><div class="stats">
+      <div class="stat"><b>${s.hiddenSubscriberCount ? "hidden" : num(s.subscriberCount)}</b><span>subscribers</span></div>
+      <div class="stat"><b>${num(s.viewCount)}</b><span>total views</span></div>
+      <div class="stat"><b>${num(s.videoCount)}</b><span>videos</span></div>`;
+    if (a28) html += `
+      <div class="stat"><b>${num(a28[0])}</b><span>views, last 28 days</span></div>
+      <div class="stat"><b>${num(Math.round(a28[1] / 60))} h</b><span>watch time, last 28 days</span></div>
+      <div class="stat"><b>${fmtTime(a28[2])}</b><span>avg view duration</span></div>
+      <div class="stat"><b>+${num(a28[3] - a28[4])}</b><span>net subs, last 28 days</span></div>`;
+    html += "</div>";
+    $("chSummary").innerHTML = html;
+
+    const rows = vids.map((v) => {
+      const days = Math.max(1, (Date.now() - new Date(v.snippet.publishedAt)) / 864e5);
+      const views = +v.statistics.viewCount || 0;
+      return { title: v.snippet.title, views, perDay: views / days, likes: +v.statistics.likeCount || 0, comments: +v.statistics.commentCount || 0, dur: isoDur(v.contentDetails.duration), date: v.snippet.publishedAt.slice(0, 10) };
+    });
+    const avg = rows.reduce((a, r) => a + r.perDay, 0) / (rows.length || 1);
+    $("chVideos").innerHTML = `<table><tr><th>Video</th><th class="n">Views</th><th class="n">/day</th><th class="n">Likes</th></tr>${rows.map((r) =>
+      `<tr><td>${r.perDay > avg * 1.5 ? "🔥 " : ""}${esc(r.title)}<br><small style="color:var(--muted)">${r.date} · ${r.dur <= 180 ? "Short" : fmtTime(r.dur)}</small></td><td class="n">${num(r.views)}</td><td class="n">${r.perDay.toFixed(1)}</td><td class="n">${num(r.likes)}</td></tr>`).join("")}</table><p class="hint">🔥 = 1.5× your average views per day. Make more like these.</p>`;
+    $("chVideosCard").hidden = false;
+
+    ch.summary = [
+      `Channel: ${c.snippet.title}. Subscribers: ${s.subscriberCount}. Total views: ${s.viewCount}. Videos: ${s.videoCount}.`,
+      a28 && `Last 28 days: ${a28[0]} views, ${Math.round(a28[1] / 60)} watch hours, avg view duration ${a28[2]}s, +${a28[3]} / -${a28[4]} subs.`,
+      "Recent uploads (title | date | length s | views | views/day | likes | comments):",
+      ...rows.map((r) => `${r.title} | ${r.date} | ${r.dur} | ${r.views} | ${r.perDay.toFixed(1)} | ${r.likes} | ${r.comments}`),
+    ].filter(Boolean).join("\n");
+  } catch (e) { $("chSummary").innerHTML = `<p class="status err">${esc(e.message)}</p>`; }
+  finally { btn.disabled = false; btn.textContent = "Refresh stats"; }
+};
+
+$("chPlanBtn").onclick = async () => {
+  if (!ch.summary) return alert("Load your stats first.");
+  const btn = $("chPlanBtn"); btn.disabled = true; btn.textContent = "Thinking…";
+  try {
+    const text = await ai({
+      system: "You are a YouTube growth strategist. Base every point on the numbers given. Be specific to this channel, not generic.",
+      content: `${ch.summary}\n\n${channelContext()}\n\nWrite a 30-day growth plan to grow subscribers, views and watch time:\n## What's working (from the data)\n## What's holding the channel back\n## Next 6 video ideas (title + why it fits the data)\n## Shorts plan\n## Upload schedule\n## This week's 3 actions`,
+      maxTokens: 8000,
+    });
+    $("chPlan").innerHTML = md(text);
+  } catch (e) { $("chPlan").innerHTML = `<p class="status err">${esc(e.message)}</p>`; }
+  finally { btn.disabled = false; btn.textContent = "✨ AI growth plan"; }
+};
+$("chCouncilBtn").onclick = () => {
+  $("coQuestion").value = "Looking at my channel's numbers, what's the single biggest thing stopping it from growing, and what should I do about it in the next 30 days?";
+  $("coUseStats").checked = true;
+  showTab("council");
+};
+
+const CHECKLIST = [
+  "Hook in the first 5 seconds: show the payoff or the problem, no long intro",
+  "Title ≤ 65 characters, promises one clear thing",
+  "Thumbnail: one face or object, 3–4 words max, readable at phone size",
+  "Title and thumbnail say different things that work together",
+  "Cut every pause and 'um' — re-hook viewers every 30–60 seconds",
+  "Ask for the subscribe after you've delivered value, not at the start",
+  "End screen pointing to your next best video (keeps session watch time)",
+  "Chapters in the description for videos over 3 minutes",
+  "Reply to comments in the first hour after posting",
+  "Post 2–3 Shorts per long video, each pointing to the full video",
+  "Upload on a schedule you can keep for 3 months",
+  "Check which videos get 🔥 in the Channel tab and make more like them",
+];
+function renderChecklist() {
+  const done = JSON.parse(localStorage.getItem("tp.check") || "[]");
+  $("checklist").className = "checklist";
+  $("checklist").innerHTML = CHECKLIST.map((c, i) => `<label class="check"><input type="checkbox" data-i="${i}" ${done.includes(i) ? "checked" : ""}> ${esc(c)}</label>`).join("");
+  $("checklist").querySelectorAll("input").forEach((x) => (x.onchange = () => {
+    const d = [...$("checklist").querySelectorAll("input:checked")].map((y) => +y.dataset.i);
+    localStorage.setItem("tp.check", JSON.stringify(d));
+  }));
+}
+
+/* ---------------- boot ---------------- */
+loadSettingsForm();
+renderChecklist();
+if (!settings.clientId) showTab("settings");
+if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
