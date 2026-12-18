@@ -441,7 +441,7 @@ async function makeAudioVideo({ image, shape, r, onProgress = () => {} }) {
   return { file: new File(chunks, `video.${type.includes("webm") ? "webm" : "mp4"}`, { type, lastModified: Date.now() }), duration: dur };
 }
 
-// Description for anything made from a song: "Subscribe" then the track name.
+// Every upload's description: "Subscribe" then the track name.
 const songDescription = (track) => `Subscribe\n${String(track).replace(/[<>]/g, "").trim()}`;
 const audioTitle = (f) => f.name.replace(/\.[^.]+$/, "").replace(/_+/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
 
@@ -567,7 +567,7 @@ function renderOptimizer(r) {
   out.innerHTML = html;
   out.querySelectorAll(".pick").forEach((b) => (b.onclick = () => { $("upTitle").value = r.titles[b.dataset.i].title; renderTitleScore(); }));
   $("upTitle").value = r.titles[0].title; renderTitleScore();
-  $("upDesc").value = r.description;
+  $("upDesc").value = songDescription($("upNotes").value.trim().split("\n")[0].slice(0, 100) || r.titles[0].title);
   $("upTags").value = r.tags.join(", ");
   if (r.thumbnailText?.[0] && !$("thumbText").value) $("thumbText").value = r.thumbnailText[0];
 }
@@ -665,7 +665,7 @@ async function doUpload() {
   let title = $("upTitle").value.trim();
   if (!title) return alert("Add a title.");
   const isShort = $("upShort").checked;
-  let desc = $("upDesc").value;
+  let desc = $("upDesc").value.trim() || songDescription($("upNotes").value.trim().split("\n")[0].slice(0, 100) || title);
   if (isShort && !/#shorts/i.test(title + desc)) desc = (desc ? desc + "\n\n" : "") + "#Shorts";
   let privacy = $("upPrivacy").value, publishAt;
   if (privacy === "schedule") {
@@ -1116,7 +1116,7 @@ $("auFile").onchange = async (e) => {
   const f = e.target.files[0];
   e.target.value = ""; // lets you pick the same video again later
   if (!f) return;
-  au.file = f; au.loudFile = null; au.songDesc = null;
+  au.file = f; au.loudFile = null;
   if (au.url) URL.revokeObjectURL(au.url);
   au.url = URL.createObjectURL(f);
   $("auReview").hidden = true; au.clips = [];
@@ -1164,7 +1164,7 @@ $("amGo").onclick = async () => {
       image: am.image, shape: $("amShape").value, r,
       onProgress: (t, d) => status("auStatus", `Making the full video from your audio… ${fmtTime(t)} / ${fmtTime(d)}\nIt takes as long as the audio. Keep the app open and the screen on.`),
     });
-    au.file = made.file; au.loudFile = am.audio; au.songDesc = null; au.duration = made.duration;
+    au.file = made.file; au.loudFile = am.audio; au.duration = made.duration;
     if (au.url) URL.revokeObjectURL(au.url);
     au.url = URL.createObjectURL(made.file);
     $("auInfo").textContent = `Made from ${am.audio.name} · ${fmtTime(made.duration)}`;
@@ -1173,8 +1173,7 @@ $("amGo").onclick = async () => {
     // Song titles: without AI, use the user's own line (e.g. the song name) rather than vlog-style templates.
     const track = ($("auNotes").value.trim() || audioTitle(am.audio)).replace(/[<>]/g, "").slice(0, 100);
     if (!aiReady()) $("auTitle").value = track;
-    au.songDesc = songDescription(track);
-    $("auDesc").value = au.songDesc;
+    $("auDesc").value = songDescription(track);
     if (!$("auAuto").checked) return; // review first; "Render & upload everything" makes a new player
     r.setSource(au.url);
     handedOff = true;
@@ -1221,7 +1220,7 @@ async function prepare() {
     }
     r = normalizeOpt(r || freeOptimize(notes || "My new video"), notes);
     $("auTitle").value = r.titles[0].title;
-    $("auDesc").value = r.description;
+    $("auDesc").value = songDescription(notes.split("\n")[0].slice(0, 100) || r.titles[0].title);
     $("auTags").value = r.tags.join(", ");
     $("auTitleOpts").innerHTML = r.titles.map((t, i) => `<button class="pick" data-i="${i}">${esc(t.title)}<small>${esc(t.why)}</small></button>`).join("");
     $("auTitleOpts").querySelectorAll(".pick").forEach((b) => (b.onclick = () => ($("auTitle").value = r.titles[b.dataset.i].title)));
@@ -1288,7 +1287,7 @@ async function runAutopilot(r) {
         await qPut({
           id: `${runId}-${i}`, runId, fileKey, order: i, blob: cleanS.file, name: out.name, type: out.type,
           title: /#shorts/i.test(shortTitle) ? shortTitle : `${shortTitle} #Shorts`,
-          hook: c.hook || "", songDesc: au.songDesc || null, tags: fullMeta.snippet.tags, categoryId, privacy,
+          hook: c.hook || "", songDesc: $("auDesc").value.trim() || songDescription(title), tags: fullMeta.snippet.tags, categoryId, privacy,
           publishAt: daily ? new Date(Date.now() + (i + 1) * 864e5).toISOString() : null,
         });
         s.done("(saved, waiting to upload)");
