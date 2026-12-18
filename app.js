@@ -680,7 +680,7 @@ async function doUpload() {
       title, description: desc, categoryId: $("upCategory").value,
       tags: $("upTags").value.split(",").map((t) => t.trim()).filter(Boolean).slice(0, 30),
     },
-    status: { privacyStatus: privacy, selfDeclaredMadeForKids: $("upKids").checked, ...(publishAt ? { publishAt } : {}) },
+    status: { privacyStatus: privacy, selfDeclaredMadeForKids: $("upKids").checked, containsSyntheticMedia: $("upAI").checked, ...(publishAt ? { publishAt } : {}) },
   };
   const btn = $("uploadBtn"), bar = $("upProgress");
   btn.disabled = true; bar.hidden = false; bar.firstElementChild.style.width = "0";
@@ -1090,6 +1090,11 @@ function stepper(box) {
 const au = { file: null, url: null, duration: 0, clips: [], runId: null };
 
 $("auAuto").checked = localStorage.getItem("tp.auto") !== "off";
+// The AI label choice is shared by Autopilot and the Upload tab and remembered.
+for (const id of ["auAI", "upAI"]) {
+  $(id).checked = localStorage.getItem("tp.ai") !== "off"; // on unless switched off
+  $(id).onchange = () => { localStorage.setItem("tp.ai", $(id).checked ? "on" : "off"); $("auAI").checked = $("upAI").checked = $(id).checked; };
+}
 $("auAuto").onchange = () => localStorage.setItem("tp.auto", $("auAuto").checked ? "on" : "off");
 
 function signInProblem() {
@@ -1260,6 +1265,7 @@ async function runAutopilot(r) {
   const privacy = $("auPrivacy").value;
   const daily = $("auRelease").value === "daily" && privacy === "public"; // scheduling would make private/unlisted Shorts public
   const categoryId = $("auCategory").value;
+  const ai = $("auAI").checked;
   try {
     // Saved Shorts from an earlier attempt with this same video are replaced, never uploaded twice.
     for (const it of await qAll()) if (it.fileKey === fileKey) await qDel(it.id);
@@ -1271,7 +1277,7 @@ async function runAutopilot(r) {
     const s2 = step("Uploading full video");
     const fullMeta = {
       snippet: { title, description: $("auDesc").value, categoryId, tags: $("auTags").value.split(",").map((t) => t.trim()).filter(Boolean).slice(0, 30) },
-      status: { privacyStatus: privacy, selfDeclaredMadeForKids: false },
+      status: { privacyStatus: privacy, selfDeclaredMadeForKids: false, containsSyntheticMedia: ai },
     };
     const fullP = uploadVideo(clean.file, fullMeta, (p) => s2.update(`${Math.round(p * 100)}%`));
     fullP.catch(() => {}); // handled below
@@ -1287,7 +1293,7 @@ async function runAutopilot(r) {
         await qPut({
           id: `${runId}-${i}`, runId, fileKey, order: i, blob: cleanS.file, name: out.name, type: out.type,
           title: /#shorts/i.test(shortTitle) ? shortTitle : `${shortTitle} #Shorts`,
-          hook: c.hook || "", songDesc: $("auDesc").value.trim() || songDescription(title), tags: fullMeta.snippet.tags, categoryId, privacy,
+          hook: c.hook || "", songDesc: $("auDesc").value.trim() || songDescription(title), tags: fullMeta.snippet.tags, categoryId, privacy, ai,
           publishAt: daily ? new Date(Date.now() + (i + 1) * 864e5).toISOString() : null,
         });
         s.done("(saved, waiting to upload)");
@@ -1334,8 +1340,8 @@ async function uploadQueuedShorts(step, runId = null) {
       const description = [it.songDesc || it.hook, fullId && `Full video 👉 https://youtu.be/${fullId}`, "#Shorts"].filter(Boolean).join("\n\n");
       const later = it.privacy === "public" && it.publishAt && new Date(it.publishAt) - Date.now() > 15 * 60000;
       const status = later
-        ? { privacyStatus: "private", publishAt: it.publishAt, selfDeclaredMadeForKids: false }
-        : { privacyStatus: it.privacy, selfDeclaredMadeForKids: false };
+        ? { privacyStatus: "private", publishAt: it.publishAt, selfDeclaredMadeForKids: false, containsSyntheticMedia: !!it.ai }
+        : { privacyStatus: it.privacy, selfDeclaredMadeForKids: false, containsSyntheticMedia: !!it.ai };
       const file = it.blob instanceof File ? it.blob : new File([it.blob], it.name, { type: it.type });
       const v = await uploadVideo(file, { snippet: { title: it.title, description, tags: it.tags, categoryId: it.categoryId }, status }, (p) => s.update(`${Math.round(p * 100)}%`));
       await qDel(it.id);
