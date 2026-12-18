@@ -30,10 +30,9 @@
     </div>
     <div id="auQueue" class="card" hidden></div>
     <div class="card">
-      <h2>1. Your full-length video</h2>
-      <input type="file" id="auFile" accept="video/*">
-      <p class="hint" id="auInfo"></p>
-      <textarea id="auNotes" rows="3" placeholder="What's it about? (helps titles and hooks)"></textarea>
+      <h2>Your full-length video</h2>
+      <label>1. What's it about? (one line)
+        <textarea id="auNotes" rows="2" placeholder="e.g. I tried 5 budget mics under $50 — the $19 one won"></textarea></label>
       <div class="grid2">
         <label>Shorts
           <select id="auCount"><option>2</option><option selected>3</option><option>4</option><option>5</option></select></label>
@@ -51,7 +50,10 @@
         <label>Shorts release
           <select id="auRelease"><option value="now">All now</option><option value="daily">1 per day (Public only)</option></select></label>
       </div>
-      <button id="auPrepBtn" class="primary big">1. Prepare (titles + pick moments)</button>
+      <label class="check auto"><input type="checkbox" id="auAuto" checked> ⚡ Fully automatic: clean, cut and upload as soon as I pick the video</label>
+      <label class="filebtn big pickvideo">2. 🎬 Choose video<input type="file" id="auFile" accept="video/*" hidden></label>
+      <p class="hint" id="auInfo"></p>
+      <button id="auPrepBtn" class="big">Prepare only (check titles before uploading)</button>
       <p id="auStatus" class="status"></p>
     </div>
     <div id="auReview" hidden>
@@ -65,7 +67,7 @@
       </div>
       <h2>Shorts (each from a different part)</h2>
       <div id="auShorts"></div>
-      <button id="auGoBtn" class="primary big">2. Render &amp; upload everything</button>
+      <button id="auGoBtn" class="primary big">Render &amp; upload everything</button>
       <p class="hint">Keep the app open until it finishes. Shorts render in real time while the full video uploads. For long jobs, set iPhone Settings → Display &amp; Brightness → Auto-Lock to “Never” (set it back after).</p>
     </div>
     <div id="auSteps" class="card" hidden></div>

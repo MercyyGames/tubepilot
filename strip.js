@@ -19,6 +19,24 @@ function readHeader(dv, p, end) {
   return { size, type, hl };
 }
 
+// Names what a metadata block contained, for the "Removed" report.
+const LABELS = [
+  [/location|\xA9xyz|ISO6709/i, "GPS location"],
+  [/\.make\b|\xA9mak/i, "Phone / camera make"],
+  [/\.model\b|\xA9mod/i, "Phone / camera model"],
+  [/software|\xA9swr|\xA9too|encoder/i, "Software / app version"],
+  [/creationdate|\xA9day/i, "Recording date & time"],
+  [/xmp|adobe/i, "XMP / editing data"],
+  [/\xA9nam|title|comment|\xA9cmt|description/i, "Title / comments"],
+];
+function inspect(u8, p, size, found) {
+  if (!found) return;
+  let txt = "";
+  const end = Math.min(p + size, p + 65536);
+  for (let i = p; i < end; i++) txt += String.fromCharCode(u8[i]);
+  for (const [re, label] of LABELS) if (re.test(txt)) found.add(label);
+}
+
 function toFree(u8, dv, p, size, hl) {
   u8[p + 4] = 0x66; u8[p + 5] = 0x72; u8[p + 6] = 0x65; u8[p + 7] = 0x65; // "free"
   u8.fill(0, p + hl, p + size);
@@ -74,18 +92,19 @@ function sampleRanges(dv, s, e) {
   } catch { return null; } // malformed tables: the track is still removed from the index
 }
 
-function scrub(u8, dv, start, end, ranges) {
+function scrub(u8, dv, start, end, ranges, found) {
   let n = 0;
   for (let p = start, h; (h = readHeader(dv, p, end)); p += h.size) {
-    if (META_BOXES.has(h.type)) { toFree(u8, dv, p, h.size, h.hl); n++; }
+    if (META_BOXES.has(h.type)) { inspect(u8, p, h.size, found); toFree(u8, dv, p, h.size, h.hl); n++; }
     else if (h.type === "trak" && handlerOf(dv, p + h.hl, p + h.size) === "meta") {
       // Timed metadata (GPS from GoPro/Android "camm"/"gpmd", iPhone "mebx"): wipe its data too.
       const r = sampleRanges(dv, p + h.hl, p + h.size);
       if (r) ranges.push(...r);
+      found?.add("Hidden sensor / GPS track");
       toFree(u8, dv, p, h.size, h.hl); n++;
     }
-    else if (TIME_BOXES.has(h.type)) { zeroTimes(dv, p + h.hl); n++; }
-    else if (CONTAINERS.has(h.type)) n += scrub(u8, dv, p + h.hl, p + h.size, ranges);
+    else if (TIME_BOXES.has(h.type)) { zeroTimes(dv, p + h.hl); found?.add("File creation dates"); n++; }
+    else if (CONTAINERS.has(h.type)) n += scrub(u8, dv, p + h.hl, p + h.size, ranges, found);
   }
   return n;
 }
@@ -131,7 +150,8 @@ export async function stripMetadata(file) {
   // Pass 2: clean the index (moov) and collect metadata-track data to wipe.
   const mu8 = new Uint8Array(await file.slice(moov.off, moov.off + moov.size).arrayBuffer());
   const raw = [];
-  let changed = scrub(mu8, new DataView(mu8.buffer), moov.hl, moov.size, raw);
+  const found = new Set();
+  let changed = scrub(mu8, new DataView(mu8.buffer), moov.hl, moov.size, raw, found);
   raw.sort((x, y) => x[0] - y[0]);
   const ranges = [];
   for (const [o, len] of raw) {
@@ -147,11 +167,13 @@ export async function stripMetadata(file) {
     else if (META_BOXES.has(b.type)) {
       if (b.size > 256 * 1048576) throw new Error("This video has an unusually large metadata block; can't clean it on this phone.");
       const u8 = new Uint8Array(await file.slice(b.off, b.off + b.size).arrayBuffer());
+      inspect(u8, 0, b.size, found);
       toFree(u8, new DataView(u8.buffer), 0, b.size, b.hl);
       parts.push(u8); changed++;
     } else pushWithZeros(parts, file, b.off, b.off + b.size, ranges);
   }
   const ext = /quicktime|\.mov$/i.test(file.type + (file.name || "")) ? "mov" : "mp4";
   // Generic file name: the original name (often a date/time) is not kept.
-  return { file: new File(parts, `video.${ext}`, { type: file.type || "video/mp4" }), stripped: true, changed, wiped: ranges.reduce((a, r) => a + r[1], 0) };
+  return { file: new File(parts, `video.${ext}`, { type: file.type || "video/mp4" }), stripped: true, changed, wiped: ranges.reduce((a, r) => a + r[1], 0),
+    removed: [...found, "Original file name"] };
 }

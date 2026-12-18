@@ -70,10 +70,13 @@ Other limits:
 - For very large videos (over about 600 MB), the moment finder spreads clips evenly instead of analysing audio, to save phone memory.
 
 ## Using Autopilot
-1. **Sign in first**, then pick your video. The app reloads during sign-in, which would clear a picked video.
-2. Tap **1. Prepare**: it writes titles and finds the best moments. Edit anything you like.
-3. Tap **2. Render & upload everything** and keep the app open with the screen on. Shorts render while the full video uploads.
-4. Google sign-ins last 1 hour. If one runs out, or the app closes, the finished Shorts stay saved on your phone. Sign in again and tap **Upload waiting Shorts**.
+1. **Sign in** with Google (top right).
+2. Type **one line** about the video.
+3. Tap **Choose video**. With **⚡ Fully automatic** on (the default), that's the last tap: TubePilot removes the metadata (and shows a "Removed" list), writes titles, cuts the Shorts from different parts, and uploads the full video plus the Shorts to your channel.
+4. Keep the app open with the screen on until it says **All done**.
+
+Turn **Fully automatic** off if you want to check titles first: you'll get "Prepare only" and then "Render & upload everything".
+Google sign-ins last 1 hour. If one runs out, or the app closes, the finished Shorts stay saved on your phone: sign in again and tap **Upload waiting Shorts**.
 
 ## Honest note on growth
 No app can guarantee subscribers. TubePilot handles the things that move the numbers: packaging (titles and thumbnails), hooks and retention, a steady supply of Shorts, consistency, and learning from what already works. What you put in front of the camera is still up to you.

@@ -536,7 +536,7 @@ $("uploadBtn").onclick = async () => {
       bar.firstElementChild.style.width = `${(p * 100).toFixed(0)}%`;
       status("upStatus", `Uploading… ${(p * 100).toFixed(0)}% (keep the app open)`);
     });
-    let msg = `Uploaded ✓ to ${channelName() || "your channel"}  https://youtu.be/${video.id}${clean.stripped ? "\nMetadata removed ✓" : "\n(Not MP4/MOV, so metadata was left as is)"}`;
+    let msg = `Uploaded ✓ to ${channelName() || "your channel"}  https://youtu.be/${video.id}${clean.stripped ? `\nMetadata removed ✓ (${clean.removed.join(", ")})` : "\n(Not MP4/MOV, so metadata was left as is)"}`;
     if (up.thumbBlob) {
       try { await setThumbnail(video.id, up.thumbBlob); msg += "\nThumbnail set ✓"; }
       catch (e) { msg += `\nThumbnail not set: ${e.message}`; }
@@ -749,7 +749,18 @@ function pickMime() {
 
 // Must be called inside a tap. One player is reused for every Short in a job (phones have few
 // video decoders). Its sound is routed only into the recording, never to the speaker.
-function makeRenderer(url) {
+let silentUrl = null;
+function silentClip() {
+  if (silentUrl) return silentUrl;
+  const n = 800, buf = new ArrayBuffer(44 + n * 2), d = new DataView(buf);
+  const w = (o, str) => [...str].forEach((c, i) => d.setUint8(o + i, c.charCodeAt(0)));
+  w(0, "RIFF"); d.setUint32(4, 36 + n * 2, true); w(8, "WAVEfmt "); d.setUint32(16, 16, true);
+  d.setUint16(20, 1, true); d.setUint16(22, 1, true); d.setUint32(24, 8000, true); d.setUint32(28, 16000, true);
+  d.setUint16(32, 2, true); d.setUint16(34, 16, true); w(36, "data"); d.setUint32(40, n * 2, true);
+  return (silentUrl = URL.createObjectURL(new Blob([buf], { type: "audio/wav" })));
+}
+
+function makeRenderer(url = silentClip()) {
   const actx = new (window.AudioContext || window.webkitAudioContext)();
   actx.resume?.().catch?.(() => {});
   const v = document.createElement("video");
@@ -762,6 +773,7 @@ function makeRenderer(url) {
   let closed = false;
   return {
     v, actx, dest,
+    setSource(u) { v.pause(); v.src = u; v.load(); },
     close() {
       if (closed) return; closed = true;
       v.pause(); v.removeAttribute("src"); v.load(); v.remove();
@@ -920,25 +932,59 @@ function stepper(box) {
 
 const au = { file: null, url: null, duration: 0, clips: [], runId: null };
 
+$("auAuto").checked = localStorage.getItem("tp.auto") !== "off";
+$("auAuto").onchange = () => localStorage.setItem("tp.auto", $("auAuto").checked ? "on" : "off");
+
+function signInProblem() {
+  if (minutesLeft() >= 30) return null;
+  return auth && minutesLeft() > 0
+    ? `Your Google sign-in only has ${minutesLeft()} min left. Tap the button at the top to sign in again, then pick the video.`
+    : "Sign in with Google first (button above). Then pick your video.";
+}
+
+// The tap on "Choose video" is the user gesture iOS needs for sound in the recording, so the
+// player is unlocked here, before the picker opens.
+$("auFile").onclick = (e) => {
+  if (autopilotRunning || queueBusy) { e.preventDefault(); return alert("An upload is already running. Wait for it to finish."); }
+  if ($("auAuto").checked) {
+    const problem = signInProblem();
+    if (problem) { e.preventDefault(); return alert(problem); }
+    if (!$("auNotes").value.trim() && !aiReady()) { e.preventDefault(); $("auNotes").focus(); return alert("First type one line about the video (box 1), so I can write the titles."); }
+  }
+  au.primed?.close();
+  au.primed = window.MediaRecorder ? makeRenderer() : null;
+};
+
 $("auFile").onchange = async (e) => {
-  const f = e.target.files[0]; if (!f) return;
+  const f = e.target.files[0];
+  e.target.value = ""; // lets you pick the same video again later
+  if (!f) return;
   au.file = f;
   if (au.url) URL.revokeObjectURL(au.url);
   au.url = URL.createObjectURL(f);
   $("auReview").hidden = true; au.clips = [];
+  $("auInfo").textContent = f.name;
   try {
     au.duration = await probeDuration(au.url);
     $("auInfo").textContent = `${(f.size / 1048576).toFixed(0)} MB · ${fmtTime(au.duration)}`;
-  } catch (err) { $("auInfo").textContent = err.message; }
+  } catch (err) { $("auInfo").textContent = err.message; return; }
+  if (!$("auAuto").checked) { au.primed?.close(); au.primed = null; return; }
+  if (!(await prepare())) { au.primed?.close(); au.primed = null; return; }
+  const r = au.primed;
+  au.primed = null;
+  if (!r) return status("auStatus", "Ready. Tap “Render & upload everything” below.", "ok");
+  r.setSource(au.url);
+  await runAutopilot(r);
 };
 
-$("auPrepBtn").onclick = async () => {
+$("auPrepBtn").onclick = () => {
   if (!au.file) return alert("Pick your full-length video first.");
-  if (minutesLeft() < 30) {
-    return alert(auth && minutesLeft() > 0
-      ? `Your sign-in only has ${minutesLeft()} min left. Tap “Switch account” or the button at the top to sign in again first, then pick the video again.`
-      : "Sign in with Google first (button above). Then pick your video.");
-  }
+  prepare();
+};
+
+async function prepare() {
+  const problem = signInProblem();
+  if (problem) { alert(problem); return false; }
   const btn = $("auPrepBtn"); btn.disabled = true;
   const st = (m, k) => status("auStatus", m, k);
   try {
@@ -973,25 +1019,29 @@ $("auPrepBtn").onclick = async () => {
     });
     renderClipCards($("auShorts"), au.clips, { url: au.url, renderable: false });
     $("auReview").hidden = false;
-    st(`Ready: the full video + ${au.clips.length} Shorts, each from a different part. Check the titles, then tap step 2.`, "ok");
-    $("auReview").scrollIntoView({ behavior: "smooth" });
-  } catch (e) { st(e.message, "err"); }
+    st(`Ready: the full video + ${au.clips.length} Shorts, each from a different part.${$("auAuto").checked ? " Uploading now…" : " Check the titles, then tap “Render & upload everything”."}`, "ok");
+    if (!$("auAuto").checked) $("auReview").scrollIntoView({ behavior: "smooth" });
+    return true;
+  } catch (e) { st(e.message, "err"); return false; }
   finally { btn.disabled = false; }
-};
+}
 
-$("auGoBtn").onclick = async () => {
+$("auGoBtn").onclick = () => {
   if (!au.clips.length) return;
   if (!window.MediaRecorder) return alert("This browser can't record video. Update iOS to 15 or newer.");
   if (minutesLeft() < 10) return alert("Your Google sign-in has expired. Sign in again (top right), then pick the video again.");
-  const title = $("auTitle").value.trim();
-  if (!title) return alert("Add a title for the full video.");
-  if (queueBusy) return alert("An upload is already running. Wait for it to finish.");
+  if (queueBusy || autopilotRunning) return alert("An upload is already running. Wait for it to finish.");
   // Inside the tap: unlock the player + audio (iOS needs this for sound).
-  const r = makeRenderer(au.url);
+  runAutopilot(makeRenderer(au.url));
+};
+
+async function runAutopilot(r) {
+  const title = $("auTitle").value.trim() || "New video";
   const btn = $("auGoBtn"), prep = $("auPrepBtn");
   btn.disabled = true; prep.disabled = true;
   autopilotRunning = true; refreshQueueBanner();
   const step = stepper($("auSteps"));
+  $("auSteps").scrollIntoView({ behavior: "smooth" });
   const lock = await keepAwake();
   const runId = Date.now();
   const fileKey = `${au.file.name}|${au.file.size}|${au.file.lastModified}`;
@@ -1004,7 +1054,7 @@ $("auGoBtn").onclick = async () => {
     step(`Uploading to channel: ${channelName() || "your channel"}`).done();
     const s1 = step("Removing metadata from full video");
     const clean = await stripMetadata(au.file);
-    s1.done(clean.stripped ? `(${clean.changed} items cleaned)` : "(not MP4/MOV, uploaded as is)");
+    s1.done(removedText(clean));
 
     const s2 = step("Uploading full video");
     const fullMeta = {
@@ -1052,9 +1102,10 @@ $("auGoBtn").onclick = async () => {
     btn.disabled = false; prep.disabled = false;
     refreshQueueBanner();
   }
-};
+}
 
 let queueBusy = false, autopilotRunning = false;
+const removedText = (c) => (c.stripped ? `<div class="removed">Removed: ${c.removed.map(esc).join(" · ")}</div>` : "(not MP4/MOV, uploaded as is)");
 
 async function uploadQueuedShorts(step, runId = null) {
   if (queueBusy) { step("Another upload is already running").fail("wait for it to finish"); return; }

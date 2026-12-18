@@ -75,3 +75,6 @@ a { color: #6ab0ff; }
 .welcome ol { padding-left: 20px; margin: 8px 0 0; }
 .welcome li { margin: 6px 0; }
 code { background: #111116; padding: 1px 5px; border-radius: 5px; font-size: 13px; word-break: break-all; }
+.pickvideo { display: block; text-align: center; background: var(--accent); color: #fff; margin: 12px 0 0; }
+label.check.auto { margin-top: 14px; font-weight: 600; }
+.removed { font-size: 13px; color: var(--muted); }
