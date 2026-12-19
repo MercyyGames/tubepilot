@@ -676,9 +676,9 @@ $("thumbText").oninput = () => up.thumbSource && drawThumb(up.thumbSource);
 
 async function doUpload() {
   if (!up.file) return alert("Pick a video first.");
-  let title = brandTitle($("upTitle").value.trim());
-  if (!title) return alert("Add a title.");
   const isShort = $("upShort").checked;
+  let title = isShort ? cleanNew($("upTitle").value.trim()).slice(0, 100) : brandTitle($("upTitle").value.trim());
+  if (!title) return alert("Add a title.");
   let desc = $("upDesc").value.trim() || songDescription($("upNotes").value.trim().split("\n")[0].slice(0, 100) || title);
   if (isShort && !/#shorts/i.test(title + desc)) desc = (desc ? desc + "\n\n" : "") + "#Shorts";
   let privacy = $("upPrivacy").value, publishAt;
@@ -720,11 +720,34 @@ async function doUpload() {
 $("uploadBtn").onclick = doUpload;
 
 /* ---------------- SHORTS TAB ---------------- */
-const sh = { file: null, url: null, duration: 0, clips: [] };
+const sh = { file: null, url: null, duration: 0, clips: [], audio: false, pics: [] };
+
+function shMp3Info() {
+  const n = sh.pics.length;
+  $("shMp3Info").innerHTML = `${sh.audio ? `🎵 ${esc(sh.file.name)}` : "🎵 no audio yet"}<br>🖼 ${n ? `${n} photo${n > 1 ? "s" : ""}` : "no photos yet"}`;
+}
+$("shAudio").onchange = (e) => {
+  const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+  sh.file = f; sh.audio = true; sh.duration = 0;
+  if (sh.url) URL.revokeObjectURL(sh.url);
+  sh.url = URL.createObjectURL(f);
+  $("shFile").value = "";
+  $("shClips").innerHTML = ""; $("shAllBtn").hidden = true;
+  shMp3Info();
+  status("shStatus", sh.pics.length ? "Song and photos ready. Tap Find best moments." : "Now choose your photo(s).");
+};
+$("shPics").onchange = async (e) => {
+  const files = [...e.target.files]; e.target.value = "";
+  if (!files.length) return;
+  sh.pics = [];
+  for (const f of files.slice(0, 20)) { try { sh.pics.push(await loadPicture(f)); } catch (err) { alert(err.message); } }
+  shMp3Info();
+  if (sh.audio && sh.pics.length) status("shStatus", "Song and photos ready. Tap Find best moments.");
+};
 
 $("shFile").onchange = (e) => {
   const f = e.target.files[0]; if (!f) return;
-  sh.file = f;
+  sh.file = f; sh.audio = false; $("shAllBtn").hidden = true;
   if (sh.url) URL.revokeObjectURL(sh.url);
   sh.url = URL.createObjectURL(f);
   $("shSource").src = sh.url;
@@ -817,7 +840,7 @@ function pickMoments(curve, duration, len, count, minGap = len, step = 0.5) {
   return chosen.map((c) => ({ start: c.start, end: Math.min(duration, c.start + len), score: c.score, hook: "", title: "", why: "" }));
 }
 
-async function findMoments({ file, url, duration, len, count, notes, minGap = len, onStatus }) {
+async function findMoments({ file, url, duration, len, count, notes, minGap = len, onStatus, audioOnly = false }) {
   onStatus("Listening for the best moments…");
   let curve = await loudnessCurve(file, duration), step = 0.5;
   if (!curve) {
@@ -825,15 +848,17 @@ async function findMoments({ file, url, duration, len, count, notes, minGap = le
     catch { curve = null; onStatus("Couldn't scan this video; spreading clips evenly instead."); }
   }
   const pool = pickMoments(curve, duration, len, aiReady() ? Math.min(count * 2, 12) : count, minGap, step);
-  onStatus("Grabbing frames…");
-  for (const c of pool) c.frames = await grabFrames(url, [c.start + len * 0.1, c.start + len * 0.5, c.start + len * 0.9], 320);
+  if (!audioOnly) {
+    onStatus("Grabbing frames…");
+    for (const c of pool) c.frames = await grabFrames(url, [c.start + len * 0.1, c.start + len * 0.5, c.start + len * 0.9], 320);
+  } else pool.forEach((c) => (c.frames = []));
   let clips = pool.slice(0, count);
   if (aiReady()) {
     onStatus("AI is watching the moments and writing hooks…");
     try {
       const content = [];
       pool.forEach((c, i) => {
-        content.push({ type: "text", text: `Moment ${i}: ${fmtTime(c.start)}–${fmtTime(c.end)} (audio energy rank ${i + 1})` });
+        content.push({ type: "text", text: `Moment ${i}: ${fmtTime(c.start)}–${fmtTime(c.end)} (audio energy rank ${i + 1})${audioOnly ? " (song only, no frames)" : ""}` });
         c.frames.forEach((f) => content.push(imgBlock(f)));
       });
       content.push({ type: "text", text: `Video context: ${notes || "(none)"}\nChannel:\n${channelContext() || "(none)"}\nPick the best ${count} moments to become YouTube Shorts. Each pick must be a different moment number.` });
@@ -865,14 +890,17 @@ async function probeDuration(url) {
 }
 
 $("shFindBtn").onclick = async () => {
-  if (!sh.file) return alert("Pick a long video first.");
+  if (!sh.file) return alert("Pick a long video, or an MP3 + photos, first.");
+  if (sh.audio && !sh.pics.length) return alert("Choose at least one photo for your Shorts.");
   const btn = $("shFindBtn"); btn.disabled = true;
   try {
     sh.duration = await probeDuration(sh.url);
     const len = Math.min(+$("shLen").value, sh.duration), count = +$("shCount").value;
-    sh.clips = await findMoments({ file: sh.file, url: sh.url, duration: sh.duration, len, count, notes: $("shNotes").value.trim(), onStatus: (m, k) => status("shStatus", m, k) });
+    sh.clips = await findMoments({ file: sh.file, url: sh.url, duration: sh.duration, len, count, notes: $("shNotes").value.trim(), audioOnly: sh.audio, minGap: Math.max(len, sh.duration / (count * 2)), onStatus: (m, k) => status("shStatus", m, k) });
+    if (sh.audio) sh.clips.forEach((c, i) => (c.frames = [composePicture(sh.pics[i % sh.pics.length], 180, 320).toDataURL("image/jpeg", 0.7)]));
     renderClipCards($("shClips"), sh.clips, { url: sh.url, renderable: true });
-    status("shStatus", `Found ${sh.clips.length} moments. Edit the hook text, then render.`, "ok");
+    $("shAllBtn").hidden = !sh.clips.length;
+    status("shStatus", `Found ${sh.clips.length} moments. Edit the hook text, then render one, or tap “Make all & upload”.`, "ok");
   } catch (e) { status("shStatus", e.message, "err"); }
   finally { btn.disabled = false; }
 };
@@ -953,7 +981,7 @@ function makeRenderer(url = silentClip()) {
   };
 }
 
-async function renderClip(c, { r, layout, onProgress = () => {} }) {
+async function renderClip(c, { r, layout, still = null, onProgress = () => {} }) {
   const v = r.v;
   await loaded(v, 1);
   v.pause();
@@ -975,7 +1003,8 @@ async function renderClip(c, { r, layout, onProgress = () => {} }) {
   const draw = () => {
     const vw = v.videoWidth || 16, vh = v.videoHeight || 9;
     ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
-    if (layout === "crop") {
+    if (still) ctx.drawImage(still, 0, 0, W, H);
+    else if (layout === "crop") {
       const s = Math.max(W / vw, H / vh);
       ctx.drawImage(v, (W - vw * s) / 2, (H - vh * s) / 2, vw * s, vh * s);
     } else {
@@ -1034,14 +1063,21 @@ async function renderClip(c, { r, layout, onProgress = () => {} }) {
   return { blob: new Blob(chunks, { type }), type, name: `short-${Math.round(c.start)}s.${type.includes("webm") ? "webm" : "mp4"}` };
 }
 
+// The photo used for Short i in MP3 mode (fitted to 9:16 with a blurred fill).
+const shStill = (c) => (sh.audio ? composePicture(sh.pics[Math.max(0, sh.clips.indexOf(c)) % sh.pics.length], 720, 1280) : null);
+
 async function renderShort(c, resultEl, btn) {
   if (!window.MediaRecorder) return alert("This browser can't record video. Update iOS to 15 or newer.");
   btn.disabled = true;
   const r = makeRenderer(sh.url);
   try {
-    const out = await renderClip(c, { r, layout: $("shLayout").value, onProgress: (p) => (btn.textContent = `Rendering ${p}%`) });
+    const raw = await renderClip(c, { r, layout: $("shLayout").value, still: shStill(c), onProgress: (p) => (btn.textContent = `Rendering ${p}%`) });
+    btn.textContent = "Removing metadata…";
+    const clean = await stripMetadata(new File([raw.blob], raw.name, { type: raw.type }));
+    const out = { blob: clean.file, name: raw.name, type: raw.type };
     const url = URL.createObjectURL(out.blob);
     resultEl.innerHTML = `<video src="${url}" controls playsinline></video>
+      ${removedText(clean)}
       <div class="row"><a download="${out.name}" href="${url}"><button class="small">💾 Save</button></a>
       <button class="small primary send">⬆️ Upload this Short</button></div>`;
     resultEl.querySelector(".send").onclick = () => {
@@ -1059,6 +1095,42 @@ async function renderShort(c, resultEl, btn) {
     r.close();
   }
 }
+
+// Shorts tab: render every Short, strip metadata and upload each to the channel.
+$("shAllBtn").onclick = async () => {
+  if (!sh.clips.length) return;
+  if (!window.MediaRecorder) return alert("This browser can't record video. Update iOS to 15 or newer.");
+  if (autopilotRunning || queueBusy || sh.busy) return alert("An upload is already running. Wait for it to finish.");
+  const problem = signInProblem();
+  if (problem) return alert(problem.replace("pick your video", "tap the button again").replace("pick the video", "tap the button again"));
+  const btn = $("shAllBtn"); btn.disabled = true; sh.busy = true;
+  const r = makeRenderer(sh.url); // inside the tap, so iPhone allows the sound into the recordings
+  const lock = await keepAwake();
+  const st = (m, k) => status("shStatus", m, k);
+  const song = cleanNew($("shNotes").value.trim() || (sh.audio ? audioTitle(sh.file) : "")) || "New Short";
+  const links = [];
+  try {
+    for (const [i, c] of sh.clips.entries()) {
+      st(`Short ${i + 1} of ${sh.clips.length}: rendering… keep the app open.`);
+      const raw = await renderClip(c, { r, layout: $("shLayout").value, still: shStill(c), onProgress: (p) => st(`Short ${i + 1} of ${sh.clips.length}: rendering ${p}%… keep the app open.`) });
+      const clean = await stripMetadata(new File([raw.blob], raw.name, { type: raw.type }));
+      let title = (cleanNew(c.title.trim()) || `${song.slice(0, 70)} (Part ${i + 1})`).slice(0, 90);
+      if (!/#shorts/i.test(title)) title += " #Shorts";
+      st(`Short ${i + 1} of ${sh.clips.length}: uploading…`);
+      await getToken(2);
+      const v = await uploadVideo(clean.file, {
+        snippet: { title, description: `${songDescription(song)}\n\n#Shorts`, categoryId: sh.audio ? "10" : "22" },
+        status: { privacyStatus: "public", selfDeclaredMadeForKids: false },
+      }, (p) => st(`Short ${i + 1} of ${sh.clips.length}: uploading ${Math.round(p * 100)}%`));
+      links.push(`✓ ${title}  https://youtu.be/${v.id}`);
+    }
+    st(`All done ✓ ${links.length} Shorts uploaded to ${channelName() || "your channel"}, metadata removed.\n${links.join("\n")}`, "ok");
+  } catch (e) {
+    st(`${links.length ? `Uploaded:\n${links.join("\n")}\n` : ""}Stopped: ${e.message}`, "err");
+  } finally {
+    r.close(); lock?.release?.(); sh.busy = false; btn.disabled = false;
+  }
+};
 
 /* ---------------- AUTOPILOT: full video + Shorts from different parts ---------------- */
 // Rendered Shorts wait in IndexedDB until uploaded, so they survive an expired sign-in or a closed app.

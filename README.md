@@ -96,3 +96,6 @@ Every video has its location, device and date metadata removed before upload. Yo
 **🖼 New thumbnails** makes a fresh 1280×720 thumbnail for every video: the song name (artist names removed) on artwork the app draws (city at night, gold, neon, smoke) or on your own pictures, with your channel name. **✨ Let AI design them** picks a style, colour and short text per song with your Claude key. Tick the ones to replace and tap **Replace ticked thumbnails**. Shorts are unticked by default. Needs a phone-verified channel (youtube.com/verify); each replacement uses 50 API units.
 
 New uploads have artist names removed from their titles and descriptions automatically (Settings → "Remove artist names from new uploads" to switch off).
+
+### Shorts from an MP3 + photos (Shorts tab)
+Open **🎵 Or use an MP3 + photos**, choose the song and one or more photos, type the song name and tap **Find best moments** (loudest parts first, each from a different part of the song). Each Short uses the next photo. Render one to check it, or tap **Make all & upload to YouTube**. Every Short, from a video or an MP3, has its metadata removed before saving or uploading; MP3 Shorts only ever contain the sound and the photos' pixels, so no EXIF, location, tags or dates.

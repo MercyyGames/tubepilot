@@ -187,6 +187,15 @@
     <div class="card">
       <h2>Make Shorts from a long video</h2>
       <input type="file" id="shFile" accept="video/*">
+      <details class="mp3auto" id="shMp3">
+        <summary>🎵 Or use an MP3 + photos</summary>
+        <p class="hint">Pick your song and one or more photos. Each Short uses the next photo, with your song's best parts playing. Only the sound and the photos' pixels are used, so no EXIF, location, tags or dates go into the Shorts.</p>
+        <div class="row">
+          <label class="filebtn">🎵 Choose audio<input type="file" id="shAudio" accept="audio/*,.mp3,.m4a,.wav,.aac" hidden></label>
+          <label class="filebtn">🖼 Choose photo(s)<input type="file" id="shPics" accept="image/*" multiple hidden></label>
+        </div>
+        <p class="hint" id="shMp3Info">No audio or photos chosen yet.</p>
+      </details>
       <div class="grid2">
         <label>Clip length
           <select id="shLen">
@@ -205,10 +214,11 @@
           <option value="blur">Fit + blurred background (keeps everything)</option>
           <option value="crop">Fill (center crop, full screen)</option>
         </select></label>
-      <textarea id="shNotes" rows="2" placeholder="Optional: what's this video about? Helps the AI write hooks."></textarea>
+      <textarea id="shNotes" rows="2" placeholder="Song name or what it's about. Used for the Shorts' titles and hooks."></textarea>
       <div class="row">
         <button id="shFindBtn" class="primary">🔎 Find best moments</button>
       </div>
+      <button id="shAllBtn" class="primary big" hidden>🎬 Make all &amp; upload to YouTube</button>
       <p class="hint">Moments are found free, on your phone, from loudness and energy spikes. With a Claude key the AI also looks at frames, re-ranks the moments and writes a hook and title for each.</p>
       <p id="shStatus" class="status"></p>
     </div>
