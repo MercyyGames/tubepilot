@@ -339,7 +339,7 @@ function setUploadFile(file) {
   v.src = up.url; v.hidden = false;
   $("upFileInfo").textContent = `${file.name} · ${(file.size / 1048576).toFixed(1)} MB`;
   v.onloadedmetadata = () => {
-    $("upFileInfo").textContent += ` · ${fmtTime(v.duration)} · ${v.videoWidth}×${v.videoHeight}`;
+    $("upFileInfo").textContent += ` · ${fmtTime(v.duration)} · ${v.videoWidth}×${v.videoHeight}${lowResWarning(v.videoWidth, v.videoHeight)}`;
     if (v.videoHeight > v.videoWidth && v.duration <= 180) $("upShort").checked = true;
   };
 }
@@ -384,7 +384,7 @@ function composePicture(img, W, H) {
   return c;
 }
 
-const SHAPES = { wide: [1280, 720], tall: [720, 1280], square: [1080, 1080] };
+const SHAPES = { wide: [1920, 1080], tall: [1080, 1920], square: [1080, 1080] }; // 1080p
 
 // Records the picture with the audio playing over it. `r` must come from makeRenderer(audioUrl),
 // created inside a tap. Takes as long as the audio. Returns the raw recording.
@@ -403,7 +403,7 @@ async function makeAudioVideo({ image, shape, r, onProgress = () => {} }) {
   const stream = canvas.captureStream(30);
   r.dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
   const mime = pickMime();
-  const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 2e6, audioBitsPerSecond: 192000 } : undefined);
+  const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 5e6, audioBitsPerSecond: 192000 } : undefined);
   const chunks = [];
   rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
   const stopped = new Promise((res) => (rec.onstop = res));
@@ -882,13 +882,20 @@ async function findMoments({ file, url, duration, len, count, notes, minGap = le
   return clips;
 }
 
+let lastProbe = { w: 0, h: 0 };
 async function probeDuration(url) {
   const v = stagedVideo(url, "metadata");
   try {
     await loaded(v, 1);
     if (!(v.duration > 0) || !isFinite(v.duration)) throw new Error("Can't read this video's length. Try exporting it as MP4/MOV.");
+    lastProbe = { w: v.videoWidth, h: v.videoHeight };
     return v.duration;
   } finally { v.dispose(); }
+}
+// iPhone can hand the browser a smaller copy of a video picked from Photos. Say so, and how to avoid it.
+function lowResWarning(w, h) {
+  if (!w || !h || Math.min(w, h) >= 1080) return "";
+  return `\n⚠️ This copy is only ${Math.min(w, h)}p, so it will upload as ${Math.min(w, h)}p. Your iPhone sent a smaller copy. For 1080p: in the photo picker tap “Options” and choose “Current” (or save the video to Files and pick it from Browse), then pick it again.`;
 }
 
 $("shFindBtn").onclick = async () => {
@@ -987,7 +994,11 @@ async function renderClip(c, { r, layout, still = null, onProgress = () => {} })
   const v = r.v;
   await loaded(v, 1);
   v.pause();
-  const W = 720, H = 1280;
+  const W = 1080, H = 1920, S = W / 720; // 1080p; S scales the text and bar drawn for 720 wide
+  // The blurred background is drawn small and stretched: looks the same and is far cheaper on a phone.
+  const bg = document.createElement("canvas");
+  bg.width = 135; bg.height = 240;
+  const bgx = bg.getContext("2d");
   const canvas = document.createElement("canvas");
   canvas.width = W; canvas.height = H;
   $("stage").appendChild(canvas);
@@ -995,7 +1006,7 @@ async function renderClip(c, { r, layout, still = null, onProgress = () => {} })
   const stream = canvas.captureStream(30);
   r.dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
   const mime = pickMime();
-  const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 6e6 } : undefined);
+  const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 10e6, audioBitsPerSecond: 192000 } : undefined);
   const chunks = [];
   rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
   const done = new Promise((res) => (rec.onstop = res));
@@ -1010,26 +1021,28 @@ async function renderClip(c, { r, layout, still = null, onProgress = () => {} })
       const s = Math.max(W / vw, H / vh);
       ctx.drawImage(v, (W - vw * s) / 2, (H - vh * s) / 2, vw * s, vh * s);
     } else {
-      const bs = Math.max(W / vw, H / vh);
-      if (HAS_FILTER) ctx.filter = "blur(24px) brightness(0.55)";
-      ctx.drawImage(v, (W - vw * bs) / 2, (H - vh * bs) / 2, vw * bs, vh * bs);
-      if (HAS_FILTER) ctx.filter = "none";
-      else { ctx.fillStyle = "rgba(0,0,0,.65)"; ctx.fillRect(0, 0, W, H); }
+      const bw = bg.width, bh = bg.height, bs = Math.max(bw / vw, bh / vh);
+      if (HAS_FILTER) bgx.filter = "blur(3px) brightness(0.55)";
+      bgx.drawImage(v, (bw - vw * bs) / 2, (bh - vh * bs) / 2, vw * bs, vh * bs);
+      if (!HAS_FILTER) { bgx.fillStyle = "rgba(0,0,0,.65)"; bgx.fillRect(0, 0, bw, bh); }
+      ctx.imageSmoothingQuality = "low";
+      ctx.drawImage(bg, 0, 0, W, H);
+      ctx.imageSmoothingQuality = "high";
       const s = W / vw;
       ctx.drawImage(v, 0, (H - vh * s) / 2, W, vh * s);
     }
     const t = v.currentTime - c.start;
     if (c.hook && (layout === "blur" || t < 5)) {
-      ctx.font = "800 54px -apple-system, Impact, sans-serif";
+      ctx.font = `800 ${54 * S}px -apple-system, Impact, sans-serif`;
       ctx.textAlign = "center"; ctx.lineJoin = "round";
-      wrap(ctx, c.hook.toUpperCase(), W - 80).slice(0, 3).forEach((l, i) => {
-        const y = 200 + i * 66;
-        ctx.lineWidth = 10; ctx.strokeStyle = "#000"; ctx.strokeText(l, W / 2, y);
+      wrap(ctx, c.hook.toUpperCase(), W - 80 * S).slice(0, 3).forEach((l, i) => {
+        const y = (200 + i * 66) * S;
+        ctx.lineWidth = 10 * S; ctx.strokeStyle = "#000"; ctx.strokeText(l, W / 2, y);
         ctx.fillStyle = "#fff"; ctx.fillText(l, W / 2, y);
       });
     }
-    ctx.fillStyle = "rgba(255,255,255,.25)"; ctx.fillRect(0, H - 10, W, 10);
-    ctx.fillStyle = "#ff3b30"; ctx.fillRect(0, H - 10, W * Math.min(1, Math.max(0, t / total)), 10);
+    ctx.fillStyle = "rgba(255,255,255,.25)"; ctx.fillRect(0, H - 10 * S, W, 10 * S);
+    ctx.fillStyle = "#ff3b30"; ctx.fillRect(0, H - 10 * S, W * Math.min(1, Math.max(0, t / total)), 10 * S);
   };
 
   try {
@@ -1068,7 +1081,7 @@ async function renderClip(c, { r, layout, still = null, onProgress = () => {} })
 }
 
 // The photo used for Short i in MP3 mode (fitted to 9:16 with a blurred fill).
-const shStill = (c) => (sh.audio ? composePicture(sh.pics[Math.max(0, sh.clips.indexOf(c)) % sh.pics.length], 720, 1280) : null);
+const shStill = (c) => (sh.audio ? composePicture(sh.pics[Math.max(0, sh.clips.indexOf(c)) % sh.pics.length], 1080, 1920) : null);
 
 async function renderShort(c, resultEl, btn) {
   if (!window.MediaRecorder) return alert("This browser can't record video. Update iOS to 15 or newer.");
@@ -1226,9 +1239,13 @@ $("auFile").onchange = async (e) => {
   $("auInfo").textContent = f.name;
   try {
     au.duration = await probeDuration(au.url);
-    $("auInfo").textContent = `${(f.size / 1048576).toFixed(0)} MB · ${fmtTime(au.duration)}`;
+    $("auInfo").textContent = `${(f.size / 1048576).toFixed(0)} MB · ${fmtTime(au.duration)}${lastProbe.w ? ` · ${lastProbe.w}×${lastProbe.h}` : ""}${lowResWarning(lastProbe.w, lastProbe.h)}`;
   } catch (err) { $("auInfo").textContent = err.message; return; }
   if (!$("auAuto").checked) { au.primed?.close(); au.primed = null; return; }
+  const low = Math.min(lastProbe.w, lastProbe.h);
+  if (low && low < 1080 && !confirm(`This copy of the video is only ${low}p, so YouTube would get ${low}p.\n\nTap Cancel, then pick it again in 1080p (photo picker → Options → Current, or pick it from Files). Tap OK to upload it at ${low}p anyway.`)) {
+    au.primed?.close(); au.primed = null; return;
+  }
   if (!(await prepare())) { au.primed?.close(); au.primed = null; return; }
   const r = au.primed;
   au.primed = null;

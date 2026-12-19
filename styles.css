@@ -95,3 +95,5 @@ details.mp3auto[open] summary { margin-bottom: 8px; }
 .throw input:not([type]) { width: 100%; }
 
 [hidden] { display: none !important; }
+
+#auInfo, #upFileInfo { white-space: pre-line; }
