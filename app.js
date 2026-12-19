@@ -445,9 +445,18 @@ async function makeAudioVideo({ image, shape, r, onProgress = () => {} }) {
 const songDescription = (track) => `Subscribe\n${cleanNew(String(track)).replace(/[<>]/g, "").trim()}`;
 // New uploads: artist names removed from titles unless switched off in Settings (remembered on this phone).
 const stripOn = () => localStorage.getItem("tp.strip") !== "off";
-const cleanNew = (t) => (stripOn() ? stripArtists(t) : t);
+const cleanNew = (t) => (stripOn() ? stripArtistsCore(splitBrand(t)[0]) : splitBrand(t)[0]);
 $("setStrip").checked = stripOn();
 $("setStrip").onchange = () => localStorage.setItem("tp.strip", $("setStrip").checked ? "on" : "off");
+// New upload titles end with " - Channel Name" unless switched off in Settings.
+const brandOn = () => localStorage.getItem("tp.brand") !== "off";
+$("setBrand").checked = brandOn();
+$("setBrand").onchange = () => localStorage.setItem("tp.brand", $("setBrand").checked ? "on" : "off");
+function brandTitle(t) {
+  const core = cleanNew(t).trim(), brand = channelName();
+  if (!core || !brandOn() || !brand) return core.slice(0, 100);
+  return `${core.slice(0, 97 - brand.length)} - ${brand}`;
+}
 const audioTitle = (f) => f.name.replace(/\.[^.]+$/, "").replace(/_+/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
 
 $("mvGo").onclick = async () => {
@@ -667,7 +676,7 @@ $("thumbText").oninput = () => up.thumbSource && drawThumb(up.thumbSource);
 
 async function doUpload() {
   if (!up.file) return alert("Pick a video first.");
-  let title = cleanNew($("upTitle").value.trim());
+  let title = brandTitle($("upTitle").value.trim());
   if (!title) return alert("Add a title.");
   const isShort = $("upShort").checked;
   let desc = $("upDesc").value.trim() || songDescription($("upNotes").value.trim().split("\n")[0].slice(0, 100) || title);
@@ -1253,7 +1262,7 @@ $("auGoBtn").onclick = () => {
 };
 
 async function runAutopilot(r) {
-  const title = cleanNew($("auTitle").value.trim()) || "New video";
+  const title = brandTitle($("auTitle").value.trim()) || "New video";
   const btn = $("auGoBtn"), prep = $("auPrepBtn");
   btn.disabled = true; prep.disabled = true;
   autopilotRunning = true; refreshQueueBanner();
@@ -1288,7 +1297,7 @@ async function runAutopilot(r) {
       try {
         const out = await renderClip(c, { r, layout: $("auLayout").value, onProgress: (p) => s.update(`${p}%`) });
         const cleanS = await stripMetadata(new File([out.blob], out.name, { type: out.type }));
-        const shortTitle = (cleanNew(c.title.trim()) || `${title.slice(0, 70)} (Part ${i + 1})`).slice(0, 90);
+        const shortTitle = (cleanNew(c.title.trim()) || `${cleanNew(title).slice(0, 70)} (Part ${i + 1})`).slice(0, 90);
         await qPut({
           id: `${runId}-${i}`, runId, fileKey, order: i, blob: cleanS.file, name: out.name, type: out.type,
           title: /#shorts/i.test(shortTitle) ? shortTitle : `${shortTitle} #Shorts`,
@@ -1491,8 +1500,10 @@ function stripArtists(title) {
   const [core, suffix] = splitBrand(title);
   return (stripArtistsCore(core) + suffix).slice(0, 100);
 }
+// Release-status tags that don't belong in the title: (Unofficial Release), [Unreleased], (Leak), (Snippet)…
+const STATUS_TAG = /\s*[(\[]\s*(?:unofficial|un-?released|leak(?:ed)?|snippet|fan[\s-]?made|not official|ai(?:[\s-]generated)?)\b[^)\]]*[)\]]/gi;
 function stripArtistsCore(title) {
-  let t = String(title);
+  let t = String(title).replace(STATUS_TAG, "");
   // "Artist – Song" / "Artist x Artist - Song" / "Drake Ft M Huncho - Song": keep the part after the first dash,
   // unless that part is clearly not a song name ("Song - Part 2", "Song - Remix").
   const m = t.match(/^(.+?)\s+[-–—]\s+(.+)$/);
