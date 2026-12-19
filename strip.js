@@ -177,3 +177,45 @@ export async function stripMetadata(file) {
   return { file: new File(parts, `video.${ext}`, { type: file.type || "video/mp4" }), stripped: true, changed, wiped: ranges.reduce((a, r) => a + r[1], 0),
     removed: [...found, "Original file name"] };
 }
+
+// Phones record "fragmented" MP4s whose header says the video is 0 seconds long. YouTube uses
+// that length (with the shape) to decide whether an upload is a Short, so write the real length
+// into the header (mvhd, tkhd, mdhd, mehd), in place. Lengths that are already right are kept.
+export async function setDuration(blob, seconds) {
+  if (!(seconds > 0)) return blob;
+  const head = new DataView(await blob.slice(0, Math.min(blob.size, 64)).arrayBuffer());
+  if (head.byteLength < 8) return blob;
+  let p = 0, moov = null;
+  for (let i = 0; i < 16 && p + 8 <= blob.size; i++) {
+    const hb = new DataView(await blob.slice(p, p + 16).arrayBuffer());
+    let size = hb.getUint32(0); const type = fourcc(hb, 4);
+    if (size === 1) size = Number(hb.getBigUint64(8)); else if (size === 0) size = blob.size - p;
+    if (size < 8) return blob;
+    if (type === "moov") { moov = { p, size }; break; }
+    p += size;
+  }
+  if (!moov || moov.size > 8 * 1048576) return blob;
+  const u8 = new Uint8Array(await blob.slice(moov.p, moov.p + moov.size).arrayBuffer());
+  const dv = new DataView(u8.buffer);
+  let movieScale = 0, changed = false;
+  // Replaces a length that is missing or clearly too short (recorders often write only the first fragment's).
+  const put = (q, v1, val) => {
+    const cur = v1 ? Number(dv.getBigUint64(q)) : dv.getUint32(q);
+    if (cur >= val * 0.9) return;
+    if (v1) dv.setBigUint64(q, BigInt(val)); else dv.setUint32(q, Math.min(val, 0xffffffff));
+    changed = true;
+  };
+  const walk = (start, end) => {
+    for (let q = start, h; (h = readHeader(dv, q, end)); q += h.size) {
+      const c = q + h.hl, v1 = dv.getUint8(c) === 1;
+      if (h.type === "mvhd") { movieScale = dv.getUint32(c + (v1 ? 20 : 12)); put(c + (v1 ? 24 : 16), v1, Math.round(seconds * movieScale)); }
+      else if (h.type === "tkhd" && movieScale) put(c + (v1 ? 28 : 20), v1, Math.round(seconds * movieScale));
+      else if (h.type === "mdhd") put(c + (v1 ? 24 : 16), v1, Math.round(seconds * dv.getUint32(c + (v1 ? 20 : 12))));
+      else if (h.type === "mehd" && movieScale) put(c + 4, v1, Math.round(seconds * movieScale));
+      else if (["moov", "trak", "mdia", "mvex"].includes(h.type)) walk(c, q + h.size);
+    }
+  };
+  walk(8, u8.length);
+  if (!changed) return blob;
+  return new Blob([blob.slice(0, moov.p), u8, blob.slice(moov.p + moov.size)], { type: blob.type });
+}

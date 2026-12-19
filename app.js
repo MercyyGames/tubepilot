@@ -1,5 +1,5 @@
 import Anthropic from "./vendor/anthropic.js";
-import { stripMetadata } from "./strip.js";
+import { stripMetadata, setDuration } from "./strip.js";
 
 /* ---------------- basics ---------------- */
 const $ = (id) => document.getElementById(id);
@@ -438,7 +438,9 @@ async function makeAudioVideo({ image, shape, r, onProgress = () => {} }) {
   }
   await stopped;
   const type = (mime || "video/mp4").split(";")[0];
-  return { file: new File(chunks, `video.${type.includes("webm") ? "webm" : "mp4"}`, { type, lastModified: Date.now() }), duration: dur };
+  let blob = new Blob(chunks, { type });
+  if (type.includes("mp4")) blob = await setDuration(blob, dur);
+  return { file: new File([blob], `video.${type.includes("webm") ? "webm" : "mp4"}`, { type, lastModified: Date.now() }), duration: dur };
 }
 
 // Every upload's description: "Subscribe" then the track name.
@@ -1060,7 +1062,9 @@ async function renderClip(c, { r, layout, still = null, onProgress = () => {} })
   }
   await done;
   const type = (mime || "video/mp4").split(";")[0];
-  return { blob: new Blob(chunks, { type }), type, name: `short-${Math.round(c.start)}s.${type.includes("webm") ? "webm" : "mp4"}` };
+  let blob = new Blob(chunks, { type });
+  if (type.includes("mp4")) blob = await setDuration(blob, total); // real length in the header, so YouTube sees a Short
+  return { blob, type, name: `short-${Math.round(c.start)}s.${type.includes("webm") ? "webm" : "mp4"}` };
 }
 
 // The photo used for Short i in MP3 mode (fitted to 9:16 with a blurred fill).
@@ -1079,14 +1083,18 @@ async function renderShort(c, resultEl, btn) {
     resultEl.innerHTML = `<video src="${url}" controls playsinline></video>
       ${removedText(clean)}
       <div class="row"><a download="${out.name}" href="${url}"><button class="small">💾 Save</button></a>
-      <button class="small primary send">⬆️ Upload this Short</button></div>`;
-    resultEl.querySelector(".send").onclick = () => {
-      setUploadFile(new File([out.blob], out.name, { type: out.type }));
-      $("upTitle").value = c.title || c.hook || "";
-      $("upNotes").value = `Short clip. Hook: ${c.hook}. ${$("shNotes").value}`;
-      $("upShort").checked = true;
-      renderTitleScore();
-      showTab("upload");
+      <button class="small primary send">⬆️ Upload this Short</button></div>
+      <p class="status sendStatus"></p>`;
+    // Uploads straight to YouTube as a Short, right here: no trip to the Upload tab.
+    const send = resultEl.querySelector(".send"), msg = resultEl.querySelector(".sendStatus");
+    send.onclick = async () => {
+      if (minutesLeft() < 5) return alert("Sign in with Google first (button at the top), then tap Upload this Short again.");
+      send.disabled = true;
+      try {
+        const v = await uploadShort(out.blob, c, sh.clips.indexOf(c), (p) => status(msg, `Uploading… ${Math.round(p * 100)}% (keep the app open)`));
+        status(msg, `Uploaded as a Short ✓ to ${channelName() || "your channel"}  https://youtu.be/${v.id}\nYouTube can take a few minutes to process it before it appears under Shorts.`, "ok");
+        send.textContent = "✓ Uploaded";
+      } catch (e) { status(msg, e.message, "err"); send.disabled = false; }
     };
   } catch (e) {
     resultEl.innerHTML = `<p class="status err">${esc(e.message)}</p>`;
@@ -1094,6 +1102,23 @@ async function renderShort(c, resultEl, btn) {
     btn.disabled = false; btn.textContent = "🎬 Render Short";
     r.close();
   }
+}
+
+// Title and description that mark an upload as a Short (vertical + under 3 min + #Shorts).
+function shortMeta(c, i) {
+  const song = cleanNew($("shNotes").value.trim() || (sh.audio ? audioTitle(sh.file) : "")) || "New Short";
+  let title = (cleanNew((c.title || "").trim()) || `${song.slice(0, 70)} (Part ${i + 1})`).slice(0, 90);
+  if (!/#shorts/i.test(title)) title += " #Shorts";
+  return {
+    snippet: { title, description: `${songDescription(song)}\n\n#Shorts`, categoryId: sh.audio ? "10" : "22", tags: ["Shorts"] },
+    status: { privacyStatus: "public", selfDeclaredMadeForKids: false },
+  };
+}
+// blob is already metadata-free (renderShort strips it); strip again in case it isn't.
+async function uploadShort(blob, c, i, onProgress) {
+  await getToken(2);
+  const clean = await stripMetadata(blob instanceof File ? blob : new File([blob], "short.mp4", { type: blob.type || "video/mp4" }));
+  return uploadVideo(clean.file, shortMeta(c, Math.max(0, i)), onProgress);
 }
 
 // Shorts tab: render every Short, strip metadata and upload each to the channel.
@@ -1107,22 +1132,14 @@ $("shAllBtn").onclick = async () => {
   const r = makeRenderer(sh.url); // inside the tap, so iPhone allows the sound into the recordings
   const lock = await keepAwake();
   const st = (m, k) => status("shStatus", m, k);
-  const song = cleanNew($("shNotes").value.trim() || (sh.audio ? audioTitle(sh.file) : "")) || "New Short";
   const links = [];
   try {
     for (const [i, c] of sh.clips.entries()) {
       st(`Short ${i + 1} of ${sh.clips.length}: rendering… keep the app open.`);
       const raw = await renderClip(c, { r, layout: $("shLayout").value, still: shStill(c), onProgress: (p) => st(`Short ${i + 1} of ${sh.clips.length}: rendering ${p}%… keep the app open.`) });
-      const clean = await stripMetadata(new File([raw.blob], raw.name, { type: raw.type }));
-      let title = (cleanNew(c.title.trim()) || `${song.slice(0, 70)} (Part ${i + 1})`).slice(0, 90);
-      if (!/#shorts/i.test(title)) title += " #Shorts";
       st(`Short ${i + 1} of ${sh.clips.length}: uploading…`);
-      await getToken(2);
-      const v = await uploadVideo(clean.file, {
-        snippet: { title, description: `${songDescription(song)}\n\n#Shorts`, categoryId: sh.audio ? "10" : "22" },
-        status: { privacyStatus: "public", selfDeclaredMadeForKids: false },
-      }, (p) => st(`Short ${i + 1} of ${sh.clips.length}: uploading ${Math.round(p * 100)}%`));
-      links.push(`✓ ${title}  https://youtu.be/${v.id}`);
+      const v = await uploadShort(new File([raw.blob], raw.name, { type: raw.type }), c, i, (p) => st(`Short ${i + 1} of ${sh.clips.length}: uploading ${Math.round(p * 100)}%`));
+      links.push(`✓ ${shortMeta(c, i).snippet.title}  https://youtu.be/${v.id}`);
     }
     st(`All done ✓ ${links.length} Shorts uploaded to ${channelName() || "your channel"}, metadata removed.\n${links.join("\n")}`, "ok");
   } catch (e) {
