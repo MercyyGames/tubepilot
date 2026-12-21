@@ -130,6 +130,18 @@ export async function defragment(blob) {
   const all = [...tracks.values()];
   if (all.some((t) => !t.samples.length)) return blob;
 
+  // Even out the picture's timing. Phone recorders write uneven frame times (some frames 1/600 s
+  // apart), which reads as a 600 fps video; a camera file has one steady frame rate. Every frame keeps
+  // its place in order and the total length stays the same, so the sound stays in sync.
+  for (const t of all) {
+    if (fourcc(mdv, t.hdlr.c + 8) !== "vide" || t.samples.some((x) => x.cto)) continue;
+    const total = (t.start || 0) + t.samples.reduce((n, x) => n + x.dur, 0);
+    const scale = 90000, d = Math.round(((total / t.timescale) * scale) / t.samples.length);
+    if (!(d > 0)) continue;
+    for (const x of t.samples) x.dur = d;
+    t.timescale = scale; t.newScale = true; t.start = 0;
+  }
+
   // New layout: every run becomes one chunk, copied in the original file order.
   const order = all.flatMap((t) => t.chunks.map((c) => ({ t, c }))).sort((a, b) => a.c.off - b.c.off);
   let pos = 0;
@@ -169,6 +181,7 @@ export async function defragment(blob) {
       if (tdv.getUint8(8) === 1) tdv.setBigUint64(8 + 28, BigInt(movieDur + lead)); else tdv.setUint32(8 + 20, movieDur + lead);
       const mdhd = copy(moov, t.mdhd), hdv = new DataView(mdhd.buffer);
       if (hdv.getUint8(8) === 1) hdv.setBigUint64(8 + 24, BigInt(dur)); else hdv.setUint32(8 + 16, Math.min(dur, 0xffffffff));
+      if (t.newScale) hdv.setUint32(8 + (hdv.getUint8(8) === 1 ? 20 : 12), t.timescale);
       // A track that starts a little late (e.g. video 40 ms after the sound) keeps that delay with an edit list.
       const delay = lead;
       const edts = delay > 0 ? [box("edts", box("elst", u32s(0, 2, delay, 0xffffffff, 0x00010000, movieDur, 0, 0x00010000)))] : [];

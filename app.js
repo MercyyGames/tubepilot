@@ -465,7 +465,7 @@ function removeNames(text, names = blockedNames()) {
   return cleanDescription(String(text), "", "", names);
 }
 $("setNames").value = blockedNames().join(", ");
-const APP_VERSION = 24;
+const APP_VERSION = 25;
 $("appVersion").textContent = `TubePilot version ${APP_VERSION}`;
 $("setNames").onchange = () => localStorage.setItem("tp.names", $("setNames").value);
 $("setStrip").checked = stripOn();
@@ -1157,7 +1157,7 @@ async function checkShort(id, show) {
     }
     const w = vs.widthPixels, h = vs.heightPixels, rot = vs.rotation;
     const tall = h >= w || rot === "clockwise" || rot === "counterClockwise";
-    const facts = `YouTube received: ${w}×${h}${rot && rot !== "none" ? ` (rotation ${rot})` : ""}, ${secs} s, status ${pd.processingStatus}.`;
+    const facts = `YouTube received: ${w}×${h}${vs.frameRateFps ? ` at ${Math.round(vs.frameRateFps)} fps` : ""}${rot && rot !== "none" ? ` (rotation ${rot})` : ""}, ${secs} s, status ${pd.processingStatus}.`;
     return show(`${facts}\n${tall && secs <= 180 ? "That meets YouTube's Short rules (vertical, 3 min or less)." : "That does NOT meet YouTube's Short rules."}\nOpen it as a Short: https://youtube.com/shorts/${id}`);
   }
   show("YouTube is still processing it. Check again in a few minutes.");
