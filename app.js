@@ -465,7 +465,7 @@ function removeNames(text, names = blockedNames()) {
   return cleanDescription(String(text), "", "", names);
 }
 $("setNames").value = blockedNames().join(", ");
-const APP_VERSION = 23;
+const APP_VERSION = 24;
 $("appVersion").textContent = `TubePilot version ${APP_VERSION}`;
 $("setNames").onchange = () => localStorage.setItem("tp.names", $("setNames").value);
 $("setStrip").checked = stripOn();
@@ -1127,6 +1127,8 @@ async function renderShort(c, resultEl, btn) {
         const v = await uploadShort(out.blob, c, sh.clips.indexOf(c), (p) => status(msg, `Uploading… ${Math.round(p * 100)}% (keep the app open)`));
         status(msg, `Uploaded as a Short ✓ to ${channelName() || "your channel"}  https://youtu.be/${v.id}\nYouTube can take a few minutes to process it before it appears under Shorts.`, "ok");
         send.textContent = "✓ Uploaded";
+        const head = `Uploaded ✓ to ${channelName() || "your channel"}  https://youtube.com/shorts/${v.id}`;
+        checkShort(v.id, (t) => status(msg, `${head}\n${t}`, "ok"));
       } catch (e) { status(msg, e.message, "err"); send.disabled = false; }
     };
   } catch (e) {
@@ -1135,6 +1137,30 @@ async function renderShort(c, resultEl, btn) {
     btn.disabled = false; btn.textContent = "🎬 Render Short";
     r.close();
   }
+}
+
+// After an upload, asks YouTube what it received (size, length, processing) so we can see why it was
+// or wasn't treated as a Short. Waits while YouTube is still processing (up to about 6 minutes).
+async function checkShort(id, show) {
+  for (let i = 0; i < 24; i++) {
+    let v;
+    try {
+      v = (await gapi(`https://www.googleapis.com/youtube/v3/videos?part=fileDetails,processingDetails,contentDetails&id=${encodeURIComponent(id)}`)).items?.[0];
+    } catch (e) { return show(`Couldn't check it on YouTube: ${e.message}`); }
+    if (!v) return show("YouTube can't find this video yet.");
+    const pd = v.processingDetails || {}, vs = v.fileDetails?.videoStreams?.[0];
+    const secs = Math.round((v.fileDetails?.durationMs || 0) / 1000);
+    if (pd.processingStatus === "processing" || !vs) {
+      show(`YouTube is still processing it… (checking again in 15 s)`);
+      await new Promise((r) => setTimeout(r, 15000));
+      continue;
+    }
+    const w = vs.widthPixels, h = vs.heightPixels, rot = vs.rotation;
+    const tall = h >= w || rot === "clockwise" || rot === "counterClockwise";
+    const facts = `YouTube received: ${w}×${h}${rot && rot !== "none" ? ` (rotation ${rot})` : ""}, ${secs} s, status ${pd.processingStatus}.`;
+    return show(`${facts}\n${tall && secs <= 180 ? "That meets YouTube's Short rules (vertical, 3 min or less)." : "That does NOT meet YouTube's Short rules."}\nOpen it as a Short: https://youtube.com/shorts/${id}`);
+  }
+  show("YouTube is still processing it. Check again in a few minutes.");
 }
 
 // Title and description that mark an upload as a Short (vertical + under 3 min + #Shorts).
