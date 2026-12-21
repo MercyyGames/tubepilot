@@ -1,5 +1,12 @@
 import Anthropic from "./vendor/anthropic.js";
 import { stripMetadata, setDuration } from "./strip.js";
+import { defragment } from "./remux.js";
+
+// Recorder output is a "fragmented" MP4 that YouTube can file under Videos. Rebuild it as a normal
+// MP4 (same frames and sound, no re-encode); if anything looks odd, keep the original.
+async function normalMp4(blob) {
+  try { return await defragment(blob); } catch (e) { console.warn("remux skipped", e); return blob; }
+}
 
 /* ---------------- basics ---------------- */
 const $ = (id) => document.getElementById(id);
@@ -441,7 +448,7 @@ async function makeAudioVideo({ image, shape, r, onProgress = () => {} }) {
   await stopped;
   const type = (mime || "video/mp4").split(";")[0];
   let blob = new Blob(chunks, { type });
-  if (type.includes("mp4")) blob = await setDuration(blob, dur);
+  if (type.includes("mp4")) blob = await normalMp4(await setDuration(blob, dur));
   return { file: new File([blob], `video.${type.includes("webm") ? "webm" : "mp4"}`, { type, lastModified: Date.now() }), duration: dur };
 }
 
@@ -458,7 +465,7 @@ function removeNames(text, names = blockedNames()) {
   return cleanDescription(String(text), "", "", names);
 }
 $("setNames").value = blockedNames().join(", ");
-const APP_VERSION = 22;
+const APP_VERSION = 23;
 $("appVersion").textContent = `TubePilot version ${APP_VERSION}`;
 $("setNames").onchange = () => localStorage.setItem("tp.names", $("setNames").value);
 $("setStrip").checked = stripOn();
@@ -1089,7 +1096,7 @@ async function renderClip(c, { r, layout, still = null, onProgress = () => {} })
   await done;
   const type = (mime || "video/mp4").split(";")[0];
   let blob = new Blob(chunks, { type });
-  if (type.includes("mp4")) blob = await setDuration(blob, total); // real length in the header, so YouTube sees a Short
+  if (type.includes("mp4")) blob = await normalMp4(await setDuration(blob, total)); // real length in the header, so YouTube sees a Short
   return { blob, type, name: `short-${Math.round(c.start)}s.${type.includes("webm") ? "webm" : "mp4"}` };
 }
 
