@@ -348,10 +348,13 @@
       <label>Default description footer
         <textarea id="setFooter" rows="3" placeholder="Links, socials, 'subscribe for more'…"></textarea></label>
       <label class="check"><input type="checkbox" id="setStrip" checked> Remove artist names and tags like “(Unofficial Release)” from new uploads (“M Huncho – Song ft. X (Unofficial Release)” → “Song”), in titles and descriptions</label>
+      <label>Names to always remove (artists, producers… separated by commas). Removed from every title, description, tag and Short.
+        <input id="setNames" placeholder="e.g. Treblo, M Huncho"></label>
       <label class="check"><input type="checkbox" id="setBrand" checked> End new upload titles with “ - your channel name” (e.g. “Green &amp; Ice - UnReal Released”)</label>
     </div>
     <button id="saveSettings" class="primary big">Save</button>
     <p id="setStatus" class="status"></p>
+    <p class="hint" id="appVersion"></p>
   </section>
 </main>
 

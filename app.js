@@ -210,6 +210,8 @@ function safeMeta(meta) {
   meta = structuredClone(meta);
   const sn = meta.snippet;
   const clean = (x) => String(x ?? "").replace(/[<>]/g, "");
+  // Names on the Settings list never reach YouTube: not in the title, description or tags.
+  if (stripOn()) { sn.title = removeNames(sn.title); sn.description = removeNames(sn.description); sn.tags = (sn.tags || []).filter((t) => removeNames(t) === String(t).trim()); }
   sn.title = clean(sn.title).replace(/\s+/g, " ").trim().slice(0, 100) || "New video";
   let d = clean(sn.description);
   const bytes = (x) => new TextEncoder().encode(x).length;
@@ -447,7 +449,18 @@ async function makeAudioVideo({ image, shape, r, onProgress = () => {} }) {
 const songDescription = (track) => `Subscribe\n${cleanNew(String(track)).replace(/[<>]/g, "").trim()}`;
 // New uploads: artist names removed from titles unless switched off in Settings (remembered on this phone).
 const stripOn = () => localStorage.getItem("tp.strip") !== "off";
-const cleanNew = (t) => (stripOn() ? stripArtistsCore(splitBrand(t)[0]) : splitBrand(t)[0]);
+// Listed names go first, so "Song - Treblo" isn't read as "Artist - Song".
+const cleanNew = (t) => (stripOn() ? removeNames(stripArtistsCore(removeNames(splitBrand(t)[0]))) : splitBrand(t)[0]);
+// "Names to always remove" (Settings): artists, producers or anyone else, removed wherever they appear.
+const blockedNames = () => (localStorage.getItem("tp.names") ?? "Treblo").split(/[,\n]/).map((n) => n.trim()).filter((n) => n.length >= 2);
+function removeNames(text, names = blockedNames()) {
+  if (!names.length || !text) return String(text ?? "");
+  return cleanDescription(String(text), "", "", names);
+}
+$("setNames").value = blockedNames().join(", ");
+const APP_VERSION = 22;
+$("appVersion").textContent = `TubePilot version ${APP_VERSION}`;
+$("setNames").onchange = () => localStorage.setItem("tp.names", $("setNames").value);
 $("setStrip").checked = stripOn();
 $("setStrip").onchange = () => localStorage.setItem("tp.strip", $("setStrip").checked ? "on" : "off");
 // New upload titles end with " - Channel Name" unless switched off in Settings.
@@ -571,7 +584,7 @@ function normalizeOpt(r, notes) {
 }
 
 function renderOptimizer(r) {
-  r = normalizeOpt(r, $("upNotes").value);
+  r = normalizeOpt(r, stripOn() ? cleanNew($("upNotes").value) : $("upNotes").value);
   const out = $("optOut");
   let html = "<h3>Pick a title</h3>";
   html += r.titles.map((t, i) => `<button class="pick" data-i="${i}">${esc(t.title)}<small>${esc(t.why)} · score ${scoreTitle(t.title).score}</small></button>`).join("");
@@ -597,7 +610,7 @@ async function aiOptimize({ notes, url, duration, isShort }) {
     (content.length ? "Frames from the video are attached.\n" : "") +
     `Description footer to end the description with:\n${settings.footer || "(none)"}` });
   return ai({
-    system: "You are a YouTube growth strategist. Write packaging that earns clicks honestly (no misleading clickbait) and keeps viewers watching. Titles must stay under 70 characters. Tags: 8-15 relevant search phrases. The description's first two lines must hook and contain the main search keyword; include a chapters stub when long-form.",
+    system: "Never include any artist, producer, featured or other person's name in titles, descriptions, tags or thumbnail text: use only the song or video name. You are a YouTube growth strategist. Write packaging that earns clicks honestly (no misleading clickbait) and keeps viewers watching. Titles must stay under 70 characters. Tags: 8-15 relevant search phrases. The description's first two lines must hook and contain the main search keyword; include a chapters stub when long-form.",
     content,
     schema: obj({
       titles: arr(obj({ title: str, why: str })),
@@ -608,7 +621,7 @@ async function aiOptimize({ notes, url, duration, isShort }) {
 }
 
 $("optimizeBtn").onclick = async () => {
-  const notes = $("upNotes").value.trim();
+  const notes = stripOn() ? cleanNew($("upNotes").value.trim()) : $("upNotes").value.trim();
   if (!notes) return alert("Tell me what the video is about first (step 2).");
   const btn = $("optimizeBtn");
   if (!aiReady()) { renderOptimizer(freeOptimize(notes)); return; }
@@ -865,7 +878,7 @@ async function findMoments({ file, url, duration, len, count, notes, minGap = le
       });
       content.push({ type: "text", text: `Video context: ${notes || "(none)"}\nChannel:\n${channelContext() || "(none)"}\nPick the best ${count} moments to become YouTube Shorts. Each pick must be a different moment number.` });
       const r = await ai({
-        system: "You are a short-form video editor. You see 3 frames (start, middle, end) from each candidate moment of a long video. Choose the moments most likely to stop the scroll and be watched to the end. For each, write an on-screen hook (max 8 words, no emojis) and a Shorts title (max 60 chars). Return picks best-first.",
+        system: "You are a short-form video editor. You see 3 frames (start, middle, end) from each candidate moment of a long video. Choose the moments most likely to stop the scroll and be watched to the end. For each, write an on-screen hook (max 8 words, no emojis) and a Shorts title (max 60 chars). Never include any artist, producer, featured or other person's name in hooks or titles. Return picks best-first.",
         content,
         schema: obj({ picks: arr(obj({ moment: int, hook: str, title: str, why: str })) }),
         effort: "low",
@@ -1330,7 +1343,7 @@ async function prepare() {
     let len = +$("auLen").value;
     if (au.duration < count * len) len = Math.floor(au.duration / count);
     if (len < 8) throw new Error(`This video is too short to cut ${count} different Shorts from.`);
-    const notes = $("auNotes").value.trim();
+    const notes = stripOn() ? cleanNew($("auNotes").value.trim()) : $("auNotes").value.trim();
     if (!notes && !aiReady()) throw new Error("Describe the video in one line (box above) so I can write the titles.");
     st("Writing titles…");
     let r = null;
@@ -1614,7 +1627,8 @@ function stripArtistsCore(title) {
   // unless that part is clearly not a song name ("Song - Part 2", "Song - Remix").
   const m = t.match(/^(.+?)\s+[-–—]\s+(.+)$/);
   if (m && !NOT_ARTIST.test(m[2].trim())) t = m[2];
-  t = t.replace(/\s*[(\[]\s*(?:ft|feat|featuring)\b\.?[^)\]]*[)\]]/gi, ""); // (ft. X) [feat. X]
+  t = t.replace(/\s*[(\[]\s*(?:ft|feat|featuring|prod|produced)\b\.?[^)\]]*[)\]]/gi, ""); // (ft. X) [feat. X] (prod. X)
+  t = t.replace(/\s+(?:prod\.?|produced)\s+(?:by\s+)?[^(\[|#]*?(?=\s*[(\[|#]|$)/gi, ""); // prod. X / produced by X
   t = t.replace(/\s+(?:ft|feat|featuring)\b\.?\s+[^(\[|#]*?(?=\s*[(\[|#]|$)/gi, ""); // ft. X & Y (to the end or a bracket)
   t = t.replace(/[<>]/g, "").replace(/\s{2,}/g, " ").replace(/^[\s\-–—|:]+|[\s\-–—|:]+$/g, "").trim();
   return t || String(title).trim();
@@ -1641,11 +1655,12 @@ function cleanDescription(desc, oldTitle, newTitle, names) {
     const name = reEsc(n).replace(/\\? /g, "\\s*");
     d = d.replace(new RegExp(`#${name}\\b`, "gi"), "");
     d = d.replace(new RegExp(`[(\\[]\\s*(?:ft|feat|featuring)\\b\\.?\\s*${name}\\s*[)\\]]`, "gi"), "");
-    d = d.replace(new RegExp(`(?:\\s*(?:ft|feat|featuring)\\b\\.?|\\s+x|\\s*&|\\s*,)?\\s*\\b${name}\\b(?:'s)?(?:\\s*[-–—:]\\s*)?`, "gi"), " ");
+    d = d.replace(new RegExp(`(?:\\s*(?:ft|feat|featuring|prod|produced\\s+by|produced|by)\\b\\.?|\\s+x|\\s*&|\\s*,)?\\s*\\b${name}\\b(?:'s)?(?:\\s*[-–—:]\\s*)?`, "gi"), " ");
   }
   return d.split("\n").map((l) => l
-      .replace(/[(\[]\s*(?:ft|feat|featuring)?\.?\s*[)\]]/gi, "")
-      .replace(/\s+(?:ft|feat|featuring)\.?\s*(?=$|[)\]|])/gi, "")
+      .replace(/[(\[]\s*(?:ft|feat|featuring|prod|produced(?:\s+by)?)?\.?\s*[)\]]/gi, "")
+      .replace(/\s+(?:ft|feat|featuring|prod|produced(?:\s+by)?|by)\.?\s*(?=$|[)\]|])/gi, "")
+      .replace(/\s*[-–—:|,&]\s*$/, "")
       .replace(/^\s*(?:[-–—:|,&]\s*|(?:x|ft|feat|and|with)\.?\s+)+/i, "")
       .replace(/\s+([,.!?)])/g, "$1")
       .replace(/[ \t]{2,}/g, " ").trim())
@@ -1678,9 +1693,9 @@ $("rnLoadBtn").onclick = async () => {
   const btn = $("rnLoadBtn"); btn.disabled = true;
   try {
     status("rnStatus", "Loading your videos…");
-    rn.rows = (await loadAllVideos()).map((it) => ({ id: it.id, snippet: it.snippet, old: it.snippet.title, title: stripArtists(it.snippet.title), oldDesc: it.snippet.description || "", tick: true }));
+    rn.rows = (await loadAllVideos()).map((it) => ({ id: it.id, snippet: it.snippet, old: it.snippet.title, title: removeNames(stripArtists(removeNames(it.snippet.title))), oldDesc: it.snippet.description || "", tick: true }));
     // Names credited anywhere on the channel are removed from every description.
-    const names = rn.rows.flatMap((r) => artistsIn(r.old));
+    const names = [...rn.rows.flatMap((r) => artistsIn(r.old)), ...blockedNames()];
     rn.rows.forEach((r) => (r.desc = cleanDescription(r.oldDesc, r.old, r.title, names)));
     status("rnStatus", "");
     rnRender();
@@ -1815,7 +1830,7 @@ function drawBrandThumb(canvas, { text, style, accent, img, brand, seed }) {
 }
 
 const th = { rows: [], pics: [] }; // rows: {id, title, text, style, accent, tick, thumbUrl}
-const songName = (title) => stripArtistsCore(splitBrand(title)[0]).replace(/\s*[|]\s*[^|]*$/, "").replace(/#\w+/g, "").replace(/\s*[(\[](?:official\s+)?(?:music video|audio|lyrics?|visuali[sz]er)[)\]]/gi, "").replace(/\s{2,}/g, " ").trim();
+const songName = (title) => removeNames(stripArtistsCore(splitBrand(title)[0]).replace(/\s*[|]\s*[^|]*$/, "").replace(/#\w+/g, "").replace(/\s*[(\[](?:official\s+)?(?:music video|audio|lyrics?|visuali[sz]er)[)\]]/gi, "").replace(/\s{2,}/g, " ").trim());
 $("thStyle").onchange = () => { $("thPicBtn").hidden = $("thStyle").value !== "pic"; if (th.rows.length) thRestyle(); };
 $("thBrand").onchange = () => th.rows.length && thRender();
 $("thPic").onchange = async (e) => {
