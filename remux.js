@@ -193,7 +193,9 @@ export async function defragment(blob) {
     return box("moov", mv, ...traks, ...others);
   };
 
-  const ftyp = ftypB ? new Uint8Array(await blob.slice(ftypB.p, ftypB.p + ftypB.size).arrayBuffer()) : box("ftyp", new TextEncoder().encode("isom"), u32s(512), new TextEncoder().encode("isomiso2avc1mp41"));
+  // Always a plain camera-style file type. The recorder's own one ("iso5 … hlsf") says "streaming
+  // pieces", which can make iPhone apps (e.g. YouTube's Shorts editor) read only part of the video.
+  const ftyp = box("ftyp", new TextEncoder().encode("isom"), u32s(512), new TextEncoder().encode("isomiso2avc1mp41"));
   const size = buildMoov(0).length;
   const newMoov = buildMoov(ftyp.length + size + 8);
   if (newMoov.length !== size) return blob;

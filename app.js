@@ -465,7 +465,7 @@ function removeNames(text, names = blockedNames()) {
   return cleanDescription(String(text), "", "", names);
 }
 $("setNames").value = blockedNames().join(", ");
-const APP_VERSION = 26;
+const APP_VERSION = 27;
 $("appVersion").textContent = `TubePilot version ${APP_VERSION}`;
 $("setNames").onchange = () => localStorage.setItem("tp.names", $("setNames").value);
 $("setStrip").checked = stripOn();
