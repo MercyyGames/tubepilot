@@ -465,7 +465,7 @@ function removeNames(text, names = blockedNames()) {
   return cleanDescription(String(text), "", "", names);
 }
 $("setNames").value = blockedNames().join(", ");
-const APP_VERSION = 25;
+const APP_VERSION = 26;
 $("appVersion").textContent = `TubePilot version ${APP_VERSION}`;
 $("setNames").onchange = () => localStorage.setItem("tp.names", $("setNames").value);
 $("setStrip").checked = stripOn();
@@ -1116,10 +1116,25 @@ async function renderShort(c, resultEl, btn) {
     resultEl.innerHTML = `<video src="${url}" controls playsinline></video>
       ${removedText(clean)}
       <div class="row"><a download="${out.name}" href="${url}"><button class="small">💾 Save</button></a>
-      <button class="small primary send">⬆️ Upload this Short</button></div>
+      <button class="small primary send">⬆️ Upload this Short</button>
+      <button class="small ytapp">📱 Post in YouTube app</button></div>
       <p class="status sendStatus"></p>`;
     // Uploads straight to YouTube as a Short, right here: no trip to the Upload tab.
     const send = resultEl.querySelector(".send"), msg = resultEl.querySelector(".sendStatus");
+    // Hands the finished Short to the YouTube app (iPhone share sheet), which posts it through its own
+    // Shorts screen. The title and description are copied first, ready to paste there.
+    resultEl.querySelector(".ytapp").onclick = () => {
+      const m = shortMeta(c, sh.clips.indexOf(c)).snippet;
+      const file = new File([out.blob], out.name, { type: out.type || "video/mp4" });
+      navigator.clipboard?.writeText(`${m.title}\n\n${m.description}`).catch(() => {});
+      if (navigator.canShare?.({ files: [file] })) {
+        navigator.share({ files: [file] })
+          .then(() => status(msg, "Sent to the share sheet. In YouTube: paste the title (it's copied), then post.\nIf YouTube wasn't in the list: tap Save, then open YouTube → + → Short → pick the video.", "ok"))
+          .catch((e) => e.name !== "AbortError" && status(msg, `Couldn't open the share sheet: ${e.message}`, "err"));
+      } else {
+        status(msg, "This phone can't share files from here. Tap 💾 Save, then open the YouTube app → + → Short → pick the video from your Photos. The title is copied, ready to paste.", "err");
+      }
+    };
     send.onclick = async () => {
       if (minutesLeft() < 5) return alert("Sign in with Google first (button at the top), then tap Upload this Short again.");
       send.disabled = true;
